@@ -1,0 +1,41 @@
+name: Build MFP Reader for Unleashed Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "app/**"
+      - ".github/workflows/build-unleashed.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout this app's source
+        uses: actions/checkout@v4
+        with:
+          path: app-src
+
+      - name: Checkout Unleashed Firmware
+        uses: actions/checkout@v4
+        with:
+          repository: DarkFlippers/unleashed-firmware
+          submodules: recursive
+          path: unleashed-firmware
+
+      - name: Drop the app into applications_user
+        run: |
+          rm -rf unleashed-firmware/applications_user/mfp_reader
+          cp -r app-src/app unleashed-firmware/applications_user/mfp_reader
+
+      - name: Build the FAP
+        working-directory: unleashed-firmware
+        run: ./fbt fap_mfp_reader
+
+      - name: Upload the compiled .fap
+        uses: actions/upload-artifact@v4
+        with:
+          name: mfp_reader-unleashed-fap
+          path: unleashed-firmware/build/f7-firmware-D/.extapps/mfp_reader.fap
+          if-no-files-found: error
