@@ -37,5 +37,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mfp_reader-unleashed-fap
-          path: unleashed-firmware/build/f7-firmware-D/.extapps/mfp_reader.fap
+          path: unleashed-firmware/build/f7-firmware-DC/.extapps/mfp_reader.fap
           if-no-files-found: error
