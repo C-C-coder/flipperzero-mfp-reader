@@ -7,6 +7,9 @@ on:
       - "app/**"
       - ".github/workflows/build-unleashed.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,3 +42,18 @@ jobs:
           name: mfp_reader-unleashed-fap
           path: unleashed-firmware/build/f7-firmware-DC/.extapps/mfp_reader.fap
           if-no-files-found: error
+
+      - name: Commit the compiled .fap back into this repo
+        working-directory: app-src
+        run: |
+          mkdir -p releases
+          cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/mfp_reader.fap releases/mfp_reader-unleashed.fap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add releases/mfp_reader-unleashed.fap
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Build mfp_reader.fap for Unleashed Firmware [skip ci]"
+            git push origin HEAD:main
+          fi
