@@ -187,10 +187,14 @@ static void jam_detector_draw_callback(Canvas* canvas, void* context) {
      * not actually leave room once a 3rd/4th channel is added. */
     const int row_start_y = 20;
     const int row_height = 13;
-    /* y of the bottom edge of the last channel's bar (baseline + bar
-     * offset(3) + bar height(5)), plus a 2px gap before the footer. */
-    const int footer_top_y =
-        (int)(row_start_y + (JAM_CHANNEL_COUNT - 1) * row_height + 3 + 5 + 2);
+    const int bar_offset = 2; /* gap below the text baseline before the bar starts */
+    const int bar_height = 3; /* kept thin on purpose: with FontSecondary's
+        ~7-8px ascent, the next row's label text starts rising right after
+        this row's baseline+bar, so a tall bar would run into it */
+    /* y of the bottom edge of the last channel's bar, plus a 2px gap
+     * before the footer. */
+    const int footer_top_y = (int)(
+        row_start_y + (JAM_CHANNEL_COUNT - 1) * row_height + bar_offset + bar_height + 2);
 
     int y = row_start_y;
     for(size_t i = 0; i < JAM_CHANNEL_COUNT; i++) {
@@ -217,7 +221,7 @@ static void jam_detector_draw_callback(Canvas* canvas, void* context) {
              * (full), so the alarm threshold sits at roughly 2/3 across. */
             float span = JAM_ALARM_MARGIN_DB + 20.0f;
             float frac = (ch->current - (ch->baseline - 10.0f)) / span;
-            jam_detector_draw_bar(canvas, 2, y + 3, 100, 5, frac);
+            jam_detector_draw_bar(canvas, 2, y + bar_offset, 100, bar_height, frac);
         }
         y += row_height;
     }
