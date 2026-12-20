@@ -1,0 +1,17 @@
+App(
+    appid="jam_detector",
+    name="Jam Detector",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="jam_detector_app_entry",
+    requires=["gui", "notification"],
+    stack_size=2 * 1024,
+    fap_category="Sub-GHz",
+    fap_icon="icons/jam_detector_10px.png",
+    fap_icon_assets="icons",
+    fap_version=(1, 0),
+    fap_description="Passive Sub-GHz jamming/interference detector (RSSI baseline monitor)",
+    fap_author="Defensor7",
+    sources=[
+        "*.c",
+    ],
+)
