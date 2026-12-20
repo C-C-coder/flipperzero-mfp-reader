@@ -9,6 +9,7 @@
 
 typedef enum {
     CardInfoEventDump = 0,
+    CardInfoEventActions,
 } CardInfoCustomEvent;
 
 static void card_info_dump_cb(GuiButtonType type, InputType input, void* ctx) {
@@ -16,6 +17,13 @@ static void card_info_dump_cb(GuiButtonType type, InputType input, void* ctx) {
     if(input != InputTypeShort) return;
     MfpApp* app = ctx;
     view_dispatcher_send_custom_event(app->view_dispatcher, CardInfoEventDump);
+}
+
+static void card_info_actions_cb(GuiButtonType type, InputType input, void* ctx) {
+    UNUSED(type);
+    if(input != InputTypeShort) return;
+    MfpApp* app = ctx;
+    view_dispatcher_send_custom_event(app->view_dispatcher, CardInfoEventActions);
 }
 
 void mfp_scene_card_info_on_enter(void* ctx) {
@@ -44,23 +52,35 @@ void mfp_scene_card_info_on_enter(void* ctx) {
         app->atqa,
         app->ats_len > 0 ? app->ats_bytes : NULL,
         app->ats_len,
-        block0);
+        block0,
+        app->is_generic_iso4a);
 
     bool is_sl1 = (app->version.sl != MfpSL3);
 
-    if(pre_dump && is_sl1) {
+    if(pre_dump && is_sl1 && !app->is_generic_iso4a) {
         /* SL1 card: append hint to use built-in NFC app */
         furi_string_cat(text, "\n\e#SL1: use NFC app\nfor MF Classic\n");
+    } else if(pre_dump && app->is_generic_iso4a) {
+        furi_string_cat(
+            text,
+            "\n\e#Generic ISO14443-4A\nNo MFP data — only the\n"
+            "identity below can be\nsaved / emulated.\n");
     }
 
-    /* Scrollable text area. Leave 14px at the bottom for the Dump
-     * button in preview mode (SL3 only); otherwise use full height. */
-    bool show_dump_btn = pre_dump && !is_sl1;
+    /* Scrollable text area. Leave 14px at the bottom for the Dump (or,
+     * for a generic card, Actions) button in preview mode; otherwise
+     * use full height. */
+    bool show_dump_btn = pre_dump && !is_sl1 && !app->is_generic_iso4a;
+    bool show_actions_btn = pre_dump && app->is_generic_iso4a;
     widget_add_text_scroll_element(
-        app->widget, 0, 0, 128, show_dump_btn ? 50 : 64, furi_string_get_cstr(text));
+        app->widget, 0, 0, 128,
+        (show_dump_btn || show_actions_btn) ? 50 : 64, furi_string_get_cstr(text));
     if(show_dump_btn) {
         widget_add_button_element(
             app->widget, GuiButtonTypeRight, "Dump", card_info_dump_cb, app);
+    } else if(show_actions_btn) {
+        widget_add_button_element(
+            app->widget, GuiButtonTypeRight, "Actions", card_info_actions_cb, app);
     }
     furi_string_free(text);
 
@@ -75,6 +95,11 @@ bool mfp_scene_card_info_on_event(void* ctx, SceneManagerEvent event) {
          * place where the user can see what dictionaries exist and
          * add their own. */
         scene_manager_next_scene(app->scene_manager, MfpSceneDictSelect);
+        return true;
+    }
+    if(event.type == SceneManagerEventTypeCustom && event.event == CardInfoEventActions) {
+        /* Generic card: nothing to dump, go straight to Save/Emulate. */
+        scene_manager_next_scene(app->scene_manager, MfpSceneActions);
         return true;
     }
     if(event.type == SceneManagerEventTypeBack) {

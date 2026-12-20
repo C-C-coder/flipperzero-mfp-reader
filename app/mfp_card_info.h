@@ -20,6 +20,11 @@ const char* mfp_card_info_sak_type(uint8_t sak);
  *  - ATS historical bytes (category, MFP type, memory size, generation)
  *  - Fingerprint / security level hint
  *  - Sector 0 block 0 manufacturer data (BCC, SAK, ATQA from block)
+ *
+ *  is_generic: true for a non-MIFARE-Plus ISO14443-4A card (identity
+ *  only — no GetVersion, no sectors). Skips the MFP-specific type /
+ *  security level / card size fields, which would otherwise be
+ *  meaningless or misleading, and labels the card accordingly.
  */
 void mfp_card_info_format(
     FuriString* out,
@@ -28,4 +33,5 @@ void mfp_card_info_format(
     const uint8_t atqa[2],
     const uint8_t* ats_bytes,
     uint8_t ats_len,
-    const uint8_t* block0);
+    const uint8_t* block0,
+    bool is_generic);

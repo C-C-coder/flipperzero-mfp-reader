@@ -20,7 +20,13 @@ static void actions_submenu_cb(void* ctx, uint32_t index) {
          * change the suggested file name before the dump hits disk. */
         scene_manager_next_scene(app->scene_manager, MfpSceneSaveName);
     } else if(index == ActionsMenuEmulate) {
-        scene_manager_next_scene(app->scene_manager, MfpSceneEmulateSetup);
+        /* Generic card: no blocks to write, the Writable/Read-only
+         * choice is meaningless — go straight to emulation. */
+        if(app->is_generic_iso4a) {
+            scene_manager_next_scene(app->scene_manager, MfpSceneEmulate);
+        } else {
+            scene_manager_next_scene(app->scene_manager, MfpSceneEmulateSetup);
+        }
     } else if(index == ActionsMenuViewDump) {
         scene_manager_next_scene(app->scene_manager, MfpSceneDumpView);
     } else if(index == ActionsMenuCardInfo) {
@@ -43,8 +49,11 @@ void mfp_scene_actions_on_enter(void* ctx) {
     }
     submenu_add_item(
         app->submenu, "Emulate", ActionsMenuEmulate, actions_submenu_cb, app);
-    submenu_add_item(
-        app->submenu, "View dump", ActionsMenuViewDump, actions_submenu_cb, app);
+    /* Generic (non-MFP) cards have no sector/block data to view. */
+    if(!app->is_generic_iso4a) {
+        submenu_add_item(
+            app->submenu, "View dump", ActionsMenuViewDump, actions_submenu_cb, app);
+    }
     submenu_add_item(
         app->submenu, "Card Info", ActionsMenuCardInfo, actions_submenu_cb, app);
     /* Delete only makes sense for files already on disk. */

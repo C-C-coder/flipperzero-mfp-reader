@@ -504,17 +504,37 @@ void mfp_listener_set_from_app(MfpListener* instance, const MfpApp* app) {
     iso14443_3a_set_sak(iso3a, instance->sak);
     iso14443_3a_set_atqa(iso3a, instance->atqa);
 
-    /* Set ATS historical bytes to match a real MFP card */
-    instance->iso_data->ats_data.tl = 0x0C;
-    instance->iso_data->ats_data.t0 = 0x75; /* TA TB TC present, FSCI=5 */
-    instance->iso_data->ats_data.ta_1 = 0x77;
-    instance->iso_data->ats_data.tb_1 = 0x80;
-    instance->iso_data->ats_data.tc_1 = 0x02; /* CID supported */
+    /* ATS: replay the exact bytes captured from the physical card
+     * (works for MFP cards and generic ISO14443-4A cards alike) so the
+     * reader sees the same ATS it would on the real card. Fall back to
+     * a generic MFP-shaped ATS only for a dump saved before this field
+     * existed, where nothing real was ever captured. */
+    if(app->ats_interface_valid) {
+        instance->iso_data->ats_data.tl   = app->ats_tl;
+        instance->iso_data->ats_data.t0   = app->ats_t0;
+        instance->iso_data->ats_data.ta_1 = app->ats_ta_1;
+        instance->iso_data->ats_data.tb_1 = app->ats_tb_1;
+        instance->iso_data->ats_data.tc_1 = app->ats_tc_1;
+    } else {
+        instance->iso_data->ats_data.tl   = 0x0C;
+        instance->iso_data->ats_data.t0   = 0x75; /* TA TB TC present, FSCI=5 */
+        instance->iso_data->ats_data.ta_1 = 0x77;
+        instance->iso_data->ats_data.tb_1 = 0x80;
+        instance->iso_data->ats_data.tc_1 = 0x02; /* CID supported */
+    }
 
-    /* Historical bytes: C1 05 21 30 00 77 C1 (from our test card) */
-    static const uint8_t hist[] = {0xC1, 0x05, 0x21, 0x30, 0x00, 0x77, 0xC1};
-    simple_array_init(instance->iso_data->ats_data.t1_tk, sizeof(hist));
-    memcpy(simple_array_get_data(instance->iso_data->ats_data.t1_tk), hist, sizeof(hist));
+    if(app->ats_len > 0) {
+        simple_array_init(instance->iso_data->ats_data.t1_tk, app->ats_len);
+        memcpy(
+            simple_array_get_data(instance->iso_data->ats_data.t1_tk),
+            app->ats_bytes,
+            app->ats_len);
+    } else {
+        /* Historical bytes: C1 05 21 30 00 77 C1 (from our test card) */
+        static const uint8_t hist[] = {0xC1, 0x05, 0x21, 0x30, 0x00, 0x77, 0xC1};
+        simple_array_init(instance->iso_data->ats_data.t1_tk, sizeof(hist));
+        memcpy(simple_array_get_data(instance->iso_data->ats_data.t1_tk), hist, sizeof(hist));
+    }
 }
 
 void mfp_listener_start(MfpListener* instance) {

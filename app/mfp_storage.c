@@ -118,6 +118,30 @@ static bool mfp_storage_write_all_to_path(MfpApp* app, const char* path) {
         line, "Allow Overwrite: %s\n", app->allow_overwrite ? "yes" : "no");
     WRITE_LINE(line);
 
+    /* SAK/ATQA/ATS — captured from the real card during read. Persisted
+     * for every card (not just generic ones) so re-loading a dump and
+     * emulating it replays the exact identity instead of a placeholder. */
+    furi_string_printf(line, "SAK: %02X\n", app->sak);
+    WRITE_LINE(line);
+
+    furi_string_printf(line, "ATQA: %02X %02X\n", app->atqa[0], app->atqa[1]);
+    WRITE_LINE(line);
+
+    if(app->ats_interface_valid) {
+        furi_string_printf(
+            line, "ATS: %02X %02X %02X %02X %02X",
+            app->ats_tl, app->ats_t0, app->ats_ta_1, app->ats_tb_1, app->ats_tc_1);
+        for(uint8_t i = 0; i < app->ats_len; i++)
+            furi_string_cat_printf(line, " %02X", app->ats_bytes[i]);
+        furi_string_cat_str(line, "\n");
+        WRITE_LINE(line);
+    }
+
+    if(app->is_generic_iso4a) {
+        furi_string_set_str(line, "Card Type: Generic\n");
+        WRITE_LINE(line);
+    }
+
     uint8_t total = mfp_sector_count(app->version.size);
     for(uint8_t s = 0; s < total; s++) {
         const MfpSectorResult* r = &app->sector_results[s];
@@ -261,6 +285,36 @@ static void mfp_storage_parse_v2(MfpApp* app, char* buf) {
             app->scan_sectors_ok = (uint8_t)atoi(p + 14);
         } else if(strncmp(p, "Allow Overwrite: ", 17) == 0) {
             app->allow_overwrite = (strncmp(p + 17, "yes", 3) == 0);
+        } else if(strncmp(p, "SAK: ", 5) == 0) {
+            app->sak = (uint8_t)strtoul(p + 5, NULL, 16);
+        } else if(strncmp(p, "ATQA: ", 6) == 0) {
+            const char* tok = p + 6;
+            app->atqa[0] = (uint8_t)strtoul(tok, (char**)&tok, 16);
+            while(*tok == ' ') tok++;
+            app->atqa[1] = (uint8_t)strtoul(tok, (char**)&tok, 16);
+        } else if(strncmp(p, "ATS: ", 5) == 0) {
+            const char* tok = p + 5;
+            uint8_t vals[5 + sizeof(app->ats_bytes)];
+            uint8_t n = 0;
+            while(*tok && n < sizeof(vals)) {
+                while(*tok == ' ') tok++;
+                if(!*tok) break;
+                vals[n++] = (uint8_t)strtoul(tok, (char**)&tok, 16);
+            }
+            if(n >= 5) {
+                app->ats_tl   = vals[0];
+                app->ats_t0   = vals[1];
+                app->ats_ta_1 = vals[2];
+                app->ats_tb_1 = vals[3];
+                app->ats_tc_1 = vals[4];
+                app->ats_interface_valid = true;
+                uint8_t hist_n = n - 5;
+                if(hist_n > sizeof(app->ats_bytes)) hist_n = sizeof(app->ats_bytes);
+                memcpy(app->ats_bytes, &vals[5], hist_n);
+                app->ats_len = hist_n;
+            }
+        } else if(strncmp(p, "Card Type: Generic", 18) == 0) {
+            app->is_generic_iso4a = true;
         } else if(strncmp(p, "Sector ", 7) == 0) {
             /* Parse "Sector N: OK KeyA HEXHEX..." or "Sector N: AuthFail" */
             const char* sp = p + 7;
@@ -377,6 +431,12 @@ bool mfp_storage_load(MfpApp* app, const char* path) {
     app->loaded_from_file = true;
     /* Default: legacy files without the field allow overwrite */
     app->allow_overwrite = true;
+    app->sak = 0;
+    app->atqa[0] = 0;
+    app->atqa[1] = 0;
+    app->ats_len = 0;
+    app->ats_interface_valid = false;
+    app->is_generic_iso4a = false;
 
     /* Detect version */
     int version = 1;

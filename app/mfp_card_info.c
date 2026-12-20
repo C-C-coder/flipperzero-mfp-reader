@@ -97,14 +97,17 @@ void mfp_card_info_format(
     const uint8_t atqa[2],
     const uint8_t* ats_bytes,
     uint8_t ats_len,
-    const uint8_t* block0) {
+    const uint8_t* block0,
+    bool is_generic) {
 
     furi_string_reset(out);
 
     FuriString* val = furi_string_alloc();
 
-    /* --- Card type (parsed from ATS historical bytes when available) --- */
-    {
+    if(is_generic) {
+        append_field(out, "Type", "Generic ISO14443-4A\n(not MIFARE Plus)");
+    } else {
+        /* --- Card type (parsed from ATS historical bytes when available) --- */
         const char* type_name = "MIFARE Plus";
         uint8_t generation = 0;
         if(ats_bytes && ats_len >= 3 && ats_bytes[0] == 0xC1) {
@@ -124,23 +127,23 @@ void mfp_card_info_format(
             furi_string_set(val, type_name);
         }
         append_field(out, "Type", furi_string_get_cstr(val));
-    }
 
-    /* --- Security Level --- */
-    furi_string_printf(val, "SL%d", (int)version->sl);
-    append_field(out, "Security Level", furi_string_get_cstr(val));
+        /* --- Security Level --- */
+        furi_string_printf(val, "SL%d", (int)version->sl);
+        append_field(out, "Security Level", furi_string_get_cstr(val));
 
-    /* --- Card Size --- */
-    if(ats_bytes && ats_len >= 3 && ats_bytes[0] == 0xC1) {
-        uint8_t mem_code = ats_bytes[2] & 0x0F;
-        if(mem_code == 0x1) furi_string_set(val, "2K (16 sectors)");
-        else if(mem_code == 0x2) furi_string_set(val, "4K (32 sectors)");
-        else if(mem_code == 0x3) furi_string_set(val, "4K (40 sectors)");
-        else furi_string_set(val, "Unknown");
-    } else {
-        furi_string_set(val, "Unknown");
+        /* --- Card Size --- */
+        if(ats_bytes && ats_len >= 3 && ats_bytes[0] == 0xC1) {
+            uint8_t mem_code = ats_bytes[2] & 0x0F;
+            if(mem_code == 0x1) furi_string_set(val, "2K (16 sectors)");
+            else if(mem_code == 0x2) furi_string_set(val, "4K (32 sectors)");
+            else if(mem_code == 0x3) furi_string_set(val, "4K (40 sectors)");
+            else furi_string_set(val, "Unknown");
+        } else {
+            furi_string_set(val, "Unknown");
+        }
+        append_field(out, "Card Size", furi_string_get_cstr(val));
     }
-    append_field(out, "Card Size", furi_string_get_cstr(val));
 
     /* --- UID --- */
     furi_string_reset(val);

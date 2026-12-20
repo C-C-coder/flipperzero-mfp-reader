@@ -67,6 +67,16 @@ static NfcCommand mfp_read_poller_cb(NfcGenericEvent event, void* ctx) {
             memcpy(app->ats_bytes, ats, (size_t)ats_len);
             app->ats_len = (uint8_t)ats_len;
         }
+
+        /* Capture the ATS interface bytes too (TL/T0/TA1/TB1/TC1) — not
+         * just the historical bytes — so emulation can replay the exact
+         * ATS this card sent, instead of a fixed MFP-shaped placeholder. */
+        app->ats_tl   = t4a->ats_data.tl;
+        app->ats_t0   = t4a->ats_data.t0;
+        app->ats_ta_1 = t4a->ats_data.ta_1;
+        app->ats_tb_1 = t4a->ats_data.tb_1;
+        app->ats_tc_1 = t4a->ats_data.tc_1;
+        app->ats_interface_valid = true;
     }
 
     app->last_error = mfp_poller_read_version(
@@ -79,6 +89,12 @@ static NfcCommand mfp_read_poller_cb(NfcGenericEvent event, void* ctx) {
     if(app->last_error != MfpOk) {
         if(mfp_read_detect_from_ats(app, app->ats_bytes, app->ats_len)) {
             app->card_identified = true;
+        } else if(t4a) {
+            /* Not a MIFARE Plus card, but it did answer RATS — we have
+             * a real UID/ATQA/SAK/ATS to keep as a generic ISO14443-4A
+             * identity (no sector/key data, nothing to dump). */
+            app->is_generic_iso4a = true;
+            app->card_identified = true;
         } else {
             app->card_identified = false;
             view_dispatcher_send_custom_event(app->view_dispatcher, ReadEventNotMfp);
@@ -88,10 +104,13 @@ static NfcCommand mfp_read_poller_cb(NfcGenericEvent event, void* ctx) {
         app->card_identified = true;
     }
 
-    /* Probe actual security level using SAK + AuthFirstPart1 test */
-    MfpSecurityLevel probed_sl = MfpSL1;
-    mfp_poller_probe_sl(event.instance, app->sak, &probed_sl);
-    app->version.sl = probed_sl;
+    /* Probe actual security level using SAK + AuthFirstPart1 test.
+     * Meaningless for a generic (non-MFP) card — skip it. */
+    if(!app->is_generic_iso4a) {
+        MfpSecurityLevel probed_sl = MfpSL1;
+        mfp_poller_probe_sl(event.instance, app->sak, &probed_sl);
+        app->version.sl = probed_sl;
+    }
 
     view_dispatcher_send_custom_event(app->view_dispatcher, ReadEventSuccess);
     return NfcCommandStop;
@@ -122,6 +141,8 @@ void mfp_scene_read_on_enter(void* ctx) {
     app->atqa[0] = 0;
     app->atqa[1] = 0;
     app->ats_len = 0;
+    app->ats_interface_valid = false;
+    app->is_generic_iso4a = false;
 
     /* Clear any leftover scan state from a previous session so Card
      * Info correctly recognizes this as a fresh pre-dump preview. */

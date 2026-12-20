@@ -66,9 +66,23 @@ typedef struct MfpApp {
     MfpVersion version;       /* uid, uid_len, sl, size from GetVersion */
     uint8_t    sak;           /* from ISO14443-3A selection */
     uint8_t    atqa[2];
-    uint8_t    ats_bytes[32]; /* ATS historical bytes */
+    uint8_t    ats_bytes[32]; /* ATS historical bytes (T1-Tk) */
     uint8_t    ats_len;
+    /* ATS interface bytes (TL/T0/TA1/TB1/TC1), captured from the real
+     * card during read so emulation can replay the exact ATS instead
+     * of a fixed placeholder. Valid whenever ats_interface_valid. */
+    uint8_t    ats_tl;
+    uint8_t    ats_t0;
+    uint8_t    ats_ta_1;
+    uint8_t    ats_tb_1;
+    uint8_t    ats_tc_1;
+    bool       ats_interface_valid;
     bool       card_identified;
+    /* True when the card answered RATS (ISO14443-4A) but is not a
+     * MIFARE Plus card — GetVersion failed and the ATS doesn't match
+     * the MFP pattern. Only UID/ATQA/SAK/ATS are known; there is no
+     * sector/key data, only the card's identity to save and emulate. */
+    bool       is_generic_iso4a;
 
     /* Card auth + data (Phase 2) */
     MfpSession session;
