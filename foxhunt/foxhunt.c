@@ -162,8 +162,18 @@ static void foxhunt_draw_callback(Canvas* canvas, void* context) {
     snprintf(title, sizeof(title), "Fox Hunt%s", audio_enabled ? "" : " (leise)");
     canvas_draw_str(canvas, 2, 10, title);
 
+    /* Pure integer formatting - the firmware build rejects any float/double
+     * arithmetic reaching a variadic function (-Werror=double-promotion),
+     * since the F7's FPU is single-precision only. */
     char freq_str[24];
-    snprintf(freq_str, sizeof(freq_str), "%.2f MHz", (double)freq_hz / 1000000.0);
+    uint32_t mhz_whole = freq_hz / 1000000u;
+    uint32_t mhz_hundredths = (freq_hz / 10000u) % 100u;
+    snprintf(
+        freq_str,
+        sizeof(freq_str),
+        "%lu.%02lu MHz",
+        (unsigned long)mhz_whole,
+        (unsigned long)mhz_hundredths);
     canvas_draw_str(canvas, 2, 26, freq_str);
 
     canvas_set_font(canvas, FontSecondary);
