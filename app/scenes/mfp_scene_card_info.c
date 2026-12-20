@@ -53,7 +53,11 @@ void mfp_scene_card_info_on_enter(void* ctx) {
         app->ats_len > 0 ? app->ats_bytes : NULL,
         app->ats_len,
         block0,
-        app->is_generic_iso4a);
+        app->is_generic_iso4a,
+        app->last_error,
+        app->last_iso_error,
+        app->dbg_resp,
+        app->dbg_resp_len);
 
     bool is_sl1 = (app->version.sl != MfpSL3);
 

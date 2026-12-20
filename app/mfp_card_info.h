@@ -25,6 +25,12 @@ const char* mfp_card_info_sak_type(uint8_t sak);
  *  only — no GetVersion, no sectors). Skips the MFP-specific type /
  *  security level / card size fields, which would otherwise be
  *  meaningless or misleading, and labels the card accordingly.
+ *
+ *  When is_generic is true, also appends a "GetVersion" debug field
+ *  showing why the MFP identification failed: the MfpError code, the
+ *  raw ISO14443-4A transport error, and the raw bytes (if any) the
+ *  card actually returned for the 0x60 command. mfp_err/iso_err/
+ *  dbg_resp/dbg_resp_len are ignored when is_generic is false.
  */
 void mfp_card_info_format(
     FuriString* out,
@@ -34,4 +40,8 @@ void mfp_card_info_format(
     const uint8_t* ats_bytes,
     uint8_t ats_len,
     const uint8_t* block0,
-    bool is_generic);
+    bool is_generic,
+    MfpError mfp_err,
+    int iso_err,
+    const uint8_t* dbg_resp,
+    uint8_t dbg_resp_len);

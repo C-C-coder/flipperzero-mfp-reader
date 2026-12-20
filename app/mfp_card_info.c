@@ -1,6 +1,7 @@
 #include "mfp_card_info.h"
 
 #include <string.h>
+#include <stdio.h>
 
 /* ---- Manufacturer IDs (ISO/IEC 7816-6 / ISO/IEC 14443-3) ---- */
 
@@ -77,6 +78,20 @@ const char* mfp_card_info_sak_type(uint8_t sak) {
     }
 }
 
+/* ---- MfpError decoding (for the generic-card debug field) ---- */
+
+static const char* mfp_card_info_error_name(MfpError err) {
+    switch(err) {
+    case MfpOk:             return "Ok";
+    case MfpErrorProtocol:  return "Protocol (bad status/len on GetVersion cont.)";
+    case MfpErrorAuth:      return "Auth";
+    case MfpErrorNotMfp:    return "NotMfp (no/short/wrong-status response)";
+    case MfpErrorComm:      return "Comm (ISO14443-4A transport failure)";
+    case MfpErrorMac:       return "Mac";
+    default:                return "Unknown";
+    }
+}
+
 /* ---- Main formatting ---- */
 
 /* Helper: append one labeled field in "Label:\nValue\n\n" form.
@@ -98,7 +113,11 @@ void mfp_card_info_format(
     const uint8_t* ats_bytes,
     uint8_t ats_len,
     const uint8_t* block0,
-    bool is_generic) {
+    bool is_generic,
+    MfpError mfp_err,
+    int iso_err,
+    const uint8_t* dbg_resp,
+    uint8_t dbg_resp_len) {
 
     furi_string_reset(out);
 
@@ -106,6 +125,20 @@ void mfp_card_info_format(
 
     if(is_generic) {
         append_field(out, "Type", "Generic ISO14443-4A\n(not MIFARE Plus)");
+
+        /* Debug: why GetVersion didn't identify this as MFP. */
+        furi_string_printf(val, "%s\niso_err=%d", mfp_card_info_error_name(mfp_err), iso_err);
+        append_field(out, "GetVersion", furi_string_get_cstr(val));
+
+        if(dbg_resp && dbg_resp_len > 0) {
+            furi_string_reset(val);
+            for(uint8_t i = 0; i < dbg_resp_len; i++) {
+                furi_string_cat_printf(val, "%s%02X", i == 0 ? "" : " ", dbg_resp[i]);
+            }
+            append_field(out, "GetVersion Raw", furi_string_get_cstr(val));
+        } else {
+            append_field(out, "GetVersion Raw", "(no response bytes)");
+        }
     } else {
         /* --- Card type (parsed from ATS historical bytes when available) --- */
         const char* type_name = "MIFARE Plus";
