@@ -523,14 +523,26 @@ void mfp_listener_set_from_app(MfpListener* instance, const MfpApp* app) {
         instance->iso_data->ats_data.tc_1 = 0x02; /* CID supported */
     }
 
-    if(app->ats_len > 0) {
-        simple_array_init(instance->iso_data->ats_data.t1_tk, app->ats_len);
-        memcpy(
-            simple_array_get_data(instance->iso_data->ats_data.t1_tk),
-            app->ats_bytes,
-            app->ats_len);
+    if(app->ats_interface_valid) {
+        /* Real capture: respect it exactly, including the common case
+         * of zero historical bytes — that's a legal, real ATS shape,
+         * not a sign that nothing was captured. Previously this was
+         * conflated with "no capture at all" and padded with 7 fake
+         * historical bytes, corrupting the ATS of any card whose real
+         * ATS has none (breaking RATS negotiation for readers/phones). */
+        if(app->ats_len > 0) {
+            simple_array_init(instance->iso_data->ats_data.t1_tk, app->ats_len);
+            memcpy(
+                simple_array_get_data(instance->iso_data->ats_data.t1_tk),
+                app->ats_bytes,
+                app->ats_len);
+        } else {
+            simple_array_reset(instance->iso_data->ats_data.t1_tk);
+        }
     } else {
-        /* Historical bytes: C1 05 21 30 00 77 C1 (from our test card) */
+        /* No real capture at all (dump saved before this field existed) —
+         * fall back to a generic MFP-shaped placeholder.
+         * Historical bytes: C1 05 21 30 00 77 C1 (from our test card) */
         static const uint8_t hist[] = {0xC1, 0x05, 0x21, 0x30, 0x00, 0x77, 0xC1};
         simple_array_init(instance->iso_data->ats_data.t1_tk, sizeof(hist));
         memcpy(simple_array_get_data(instance->iso_data->ats_data.t1_tk), hist, sizeof(hist));
