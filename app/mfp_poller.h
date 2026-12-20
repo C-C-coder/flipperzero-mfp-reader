@@ -66,7 +66,7 @@ typedef struct {
     uint8_t sw_minor;
     uint8_t sw_storage;
     uint8_t sw_proto;
-    uint8_t uid[7];
+    uint8_t uid[10]; /* ISO14443-3A UIDs are 4, 7, or 10 bytes */
     uint8_t uid_len;
     MfpSecurityLevel sl;
     MfpCardSize size;

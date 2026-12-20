@@ -33,7 +33,7 @@ typedef struct {
     uint32_t default_keys;
     uint32_t dict_keys;
     MfpCardSize card_size;
-    uint8_t  uid[7];
+    uint8_t  uid[10]; /* ISO14443-3A UIDs are 4, 7, or 10 bytes */
     uint8_t  uid_len;
 } MfpDumpViewModel;
 

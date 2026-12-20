@@ -29,7 +29,7 @@ typedef struct {
     uint8_t  last_block;
     bool     allow_overwrite;
     MfpCardSize card_size;
-    uint8_t  uid[7];
+    uint8_t  uid[10]; /* ISO14443-3A UIDs are 4, 7, or 10 bytes */
     uint8_t  uid_len;
     uint8_t  total_sectors;
     uint8_t  sector_flags[MFP_SECTORS_4K];

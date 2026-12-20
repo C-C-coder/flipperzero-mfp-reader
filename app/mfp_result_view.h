@@ -17,7 +17,7 @@ typedef struct MfpResultView MfpResultView;
 typedef struct {
     MfpCardSize card_size;
     MfpSecurityLevel sl;
-    uint8_t  uid[7];
+    uint8_t  uid[10]; /* ISO14443-3A UIDs are 4, 7, or 10 bytes */
     uint8_t  uid_len;
     uint8_t  total_sectors;
     uint8_t  sectors_ok;

@@ -226,7 +226,7 @@ static void mfp_storage_parse_v1(MfpApp* app, char* buf) {
         if(strncmp(p, "UID:", 4) == 0) {
             const char* tok = p + 4;
             uint8_t len = 0;
-            while(*tok && len < 7) {
+            while(*tok && len < sizeof(app->version.uid)) {
                 while(*tok == ' ') tok++;
                 if(!*tok) break;
                 app->version.uid[len++] = (uint8_t)strtoul(tok, (char**)&tok, 16);
@@ -271,7 +271,7 @@ static void mfp_storage_parse_v2(MfpApp* app, char* buf) {
         if(strncmp(p, "UID:", 4) == 0) {
             const char* tok = p + 4;
             uint8_t len = 0;
-            while(*tok && len < 7) {
+            while(*tok && len < sizeof(app->version.uid)) {
                 while(*tok == ' ') tok++;
                 if(!*tok) break;
                 app->version.uid[len++] = (uint8_t)strtoul(tok, (char**)&tok, 16);
