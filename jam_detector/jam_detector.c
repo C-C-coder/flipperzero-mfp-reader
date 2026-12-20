@@ -35,9 +35,9 @@ typedef struct {
 } JamChannelDef;
 
 static const JamChannelDef jam_channel_defs[] = {
-    {433920000, "433.92 (ISM/Fernbed.)"},
-    {868350000, "868.35 (SRD860)"},
-    {869525000, "869.525 (Meshtastic)"},
+    {433920000, "433.92"},
+    {868350000, "868.35"},
+    {869525000, "869.525"},
 };
 #define JAM_CHANNEL_COUNT (sizeof(jam_channel_defs) / sizeof(jam_channel_defs[0]))
 
@@ -181,7 +181,18 @@ static void jam_detector_draw_callback(Canvas* canvas, void* context) {
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
 
-    int y = 22;
+    /* 3 rows (label+dB line, bar line) have to fit between the title and
+     * the footer without overlapping either - keep this tight but with a
+     * clear gap, rather than relying on a fixed per-row height that may
+     * not actually leave room once a 3rd/4th channel is added. */
+    const int row_start_y = 20;
+    const int row_height = 13;
+    /* y of the bottom edge of the last channel's bar (baseline + bar
+     * offset(3) + bar height(5)), plus a 2px gap before the footer. */
+    const int footer_top_y =
+        (int)(row_start_y + (JAM_CHANNEL_COUNT - 1) * row_height + 3 + 5 + 2);
+
+    int y = row_start_y;
     for(size_t i = 0; i < JAM_CHANNEL_COUNT; i++) {
         JamChannelState* ch = &app->channels[i];
         char line[40];
@@ -198,17 +209,17 @@ static void jam_detector_draw_callback(Canvas* canvas, void* context) {
                 ch->alarm_active ? " !" : "");
             canvas_draw_str(canvas, 2, y, line);
 
-            /* Bar spans from baseline-10dB (empty) to baseline+margin+10dB (full),
-             * so the alarm threshold sits at roughly 2/3 across the bar. */
-            float span = JAM_ALARM_MARGIN_DB + 20.0f;
-            float frac = (ch->current - (ch->baseline - 10.0f)) / span;
-            jam_detector_draw_bar(canvas, 2, y + 3, 100, 6, frac);
-
             char db[16];
             snprintf(db, sizeof(db), "%+ddB", (int)(ch->current - ch->baseline));
-            canvas_draw_str(canvas, 106, y + 9, db);
+            canvas_draw_str(canvas, 92, y, db);
+
+            /* Bar spans from baseline-10dB (empty) to baseline+margin+10dB
+             * (full), so the alarm threshold sits at roughly 2/3 across. */
+            float span = JAM_ALARM_MARGIN_DB + 20.0f;
+            float frac = (ch->current - (ch->baseline - 10.0f)) / span;
+            jam_detector_draw_bar(canvas, 2, y + 3, 100, 5, frac);
         }
-        y += 16;
+        y += row_height;
     }
 
     bool alarm = app->any_alarm;
@@ -216,13 +227,13 @@ static void jam_detector_draw_callback(Canvas* canvas, void* context) {
 
     if(alarm) {
         canvas_set_color(canvas, ColorBlack);
-        canvas_draw_box(canvas, 0, 54, 128, 10);
+        canvas_draw_box(canvas, 0, footer_top_y, 128, 64 - footer_top_y);
         canvas_set_color(canvas, ColorWhite);
         canvas_set_font(canvas, FontPrimary);
-        canvas_draw_str(canvas, 4, 62, "STOERUNG ERKANNT");
+        canvas_draw_str(canvas, 4, 63, "STOERUNG ERKANNT");
         canvas_set_color(canvas, ColorBlack);
     } else {
-        canvas_draw_str(canvas, 2, 62, "OK - Back: Ende, OK: neu lernen");
+        canvas_draw_str(canvas, 2, 63, "Zurueck: Ende  OK: neu lernen");
     }
 }
 
