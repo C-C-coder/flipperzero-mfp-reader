@@ -254,21 +254,70 @@ static void foxhunt_app_free(FoxHuntApp* app) {
  * comfortably clear of all six edges, in both directions. */
 #define FOXHUNT_BAND_EDGE_MARGIN_HZ 20000u
 
+typedef struct {
+    uint32_t lo;
+    uint32_t hi;
+} FoxhuntBand;
+
+/* Already shrunk by the margin above - any value inside [lo,hi] is safe to
+ * hand to the radio as-is. Ascending order matters for the gap-jump logic
+ * below. */
+static const FoxhuntBand foxhunt_bands[] = {
+    {281000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ, 361000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ},
+    {378000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ, 481000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ},
+    {749000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ, 962000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ},
+};
+#define FOXHUNT_BAND_COUNT (sizeof(foxhunt_bands) / sizeof(foxhunt_bands[0]))
+
 static bool foxhunt_frequency_in_valid_band(uint32_t freq) {
-    return (freq >= 281000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
-            freq <= 361000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ) ||
-           (freq >= 378000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
-            freq <= 481000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ) ||
-           (freq >= 749000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
-            freq <= 962000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ);
+    for(size_t i = 0; i < FOXHUNT_BAND_COUNT; i++) {
+        if(freq >= foxhunt_bands[i].lo && freq <= foxhunt_bands[i].hi) return true;
+    }
+    return false;
+}
+
+/* The gaps between the three bands are tens to hundreds of MHz wide - far
+ * more than one fine/coarse step - so stepping off the end of a band would
+ * otherwise just get silently rejected forever, stuck right at the edge.
+ * Instead, when a step would land in a gap (or beyond the very first/last
+ * band), jump straight to the near edge of the next reachable band in that
+ * direction. Returns false if there is no further band that way (already
+ * at the very top/bottom of the whole range). */
+static bool foxhunt_next_band_edge(uint32_t freq, int32_t direction, uint32_t* out) {
+    if(direction > 0) {
+        for(size_t i = 0; i < FOXHUNT_BAND_COUNT; i++) {
+            if(foxhunt_bands[i].lo > freq) {
+                *out = foxhunt_bands[i].lo;
+                return true;
+            }
+        }
+    } else {
+        for(size_t i = FOXHUNT_BAND_COUNT; i > 0; i--) {
+            if(foxhunt_bands[i - 1].hi < freq) {
+                *out = foxhunt_bands[i - 1].hi;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 static void foxhunt_try_step(FoxHuntApp* app, int32_t delta_hz) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    uint32_t candidate = app->freq_hz + delta_hz;
+    uint32_t current = app->freq_hz;
     furi_mutex_release(app->mutex);
 
-    if(foxhunt_frequency_in_valid_band(candidate)) {
+    uint32_t candidate = current + delta_hz;
+    bool have_candidate = foxhunt_frequency_in_valid_band(candidate);
+
+    if(!have_candidate) {
+        /* Off the end of the current band (into a gap, or past the very
+         * top/bottom) - jump to the next reachable band's near edge
+         * instead of just getting stuck. */
+        have_candidate = foxhunt_next_band_edge(current, delta_hz, &candidate);
+    }
+
+    if(have_candidate) {
         furi_mutex_acquire(app->mutex, FuriWaitForever);
         app->freq_hz = candidate;
         app->ref_set = false; /* noise floor is frequency-specific */
