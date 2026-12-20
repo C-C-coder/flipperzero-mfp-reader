@@ -61,16 +61,14 @@ static MfpError mfp_send(
     return mfp_send_ex(poller, cmd, cmd_len, resp, resp_len, resp_capacity, NULL);
 }
 
-/* ---- GetVersion ---- */
+/* ---- GetVersion (native single-byte command form) ---- */
 
-MfpError mfp_poller_read_version(
-    void* iso4a_poller,
+static MfpError mfp_poller_read_version_native(
+    Iso14443_4aPoller* poller,
     MfpVersion* out,
     int* out_iso_err,
     uint8_t* out_raw_resp,
     uint8_t* out_raw_len) {
-    Iso14443_4aPoller* poller = (Iso14443_4aPoller*)iso4a_poller;
-
     uint8_t cmd[1] = {MFP_CMD_GET_VERSION};
     uint8_t resp[32];
     size_t resp_len = 0;
@@ -124,6 +122,108 @@ MfpError mfp_poller_read_version(
 
     if(out->hw_vendor != 0x04) return MfpErrorNotMfp;
     return MfpOk;
+}
+
+/* ---- GetVersion (ISO7816-wrapped command form) ----
+ * Some SAK-0x20 cards (DESFire configured for ISO7816 wire protocol,
+ * or SmartMX/JavaCard-based chips) don't understand the bare native
+ * command byte and answer with the standard ISO7816-4 status word
+ * "67 00" (wrong length) instead. These expect every native command
+ * wrapped as CLA=0x90 INS=<native cmd> P1=P2=Lc=0x00 Le=0x00, with the
+ * frame status carried in the trailing SW1 SW2 (91 AF = more frames
+ * follow, 91 00 = done) instead of a leading native status byte. */
+static MfpError mfp_send_wrapped(
+    Iso14443_4aPoller* poller,
+    uint8_t ins,
+    uint8_t* resp,
+    size_t* resp_len,
+    size_t resp_capacity,
+    Iso14443_4aError* out_iso_err) {
+    uint8_t cmd[5] = {0x90, ins, 0x00, 0x00, 0x00};
+    return mfp_send_ex(poller, cmd, sizeof(cmd), resp, resp_len, resp_capacity, out_iso_err);
+}
+
+static MfpError mfp_poller_read_version_wrapped(
+    Iso14443_4aPoller* poller,
+    MfpVersion* out,
+    int* out_iso_err,
+    uint8_t* out_raw_resp,
+    uint8_t* out_raw_len) {
+    uint8_t resp[32];
+    size_t resp_len = 0;
+    Iso14443_4aError iso_e = Iso14443_4aErrorNone;
+
+    MfpError err =
+        mfp_send_wrapped(poller, MFP_CMD_GET_VERSION, resp, &resp_len, sizeof(resp), &iso_e);
+    if(out_iso_err) *out_iso_err = (int)iso_e;
+
+    if(out_raw_resp && out_raw_len) {
+        uint8_t cap_len = (resp_len > 16) ? 16 : (uint8_t)resp_len;
+        memcpy(out_raw_resp, resp, cap_len);
+        *out_raw_len = cap_len;
+    }
+
+    if(err != MfpOk) return err;
+    /* 7 data bytes + SW1 SW2 */
+    if(resp_len < 9 || resp[resp_len - 2] != 0x91 || resp[resp_len - 1] != 0xAF)
+        return MfpErrorNotMfp;
+
+    out->hw_vendor  = resp[0];
+    out->hw_type    = resp[1];
+    out->hw_subtype = resp[2];
+    out->hw_major   = resp[3];
+    out->hw_minor   = resp[4];
+    out->hw_storage = resp[5];
+    out->hw_proto   = resp[6];
+
+    err = mfp_send_wrapped(poller, MFP_STATUS_ADDITIONAL, resp, &resp_len, sizeof(resp), &iso_e);
+    if(err != MfpOk || resp_len < 9 || resp[resp_len - 2] != 0x91 || resp[resp_len - 1] != 0xAF)
+        return MfpErrorProtocol;
+
+    out->sw_vendor  = resp[0];
+    out->sw_type    = resp[1];
+    out->sw_subtype = resp[2];
+    out->sw_major   = resp[3];
+    out->sw_minor   = resp[4];
+    out->sw_storage = resp[5];
+    out->sw_proto   = resp[6];
+
+    err = mfp_send_wrapped(poller, MFP_STATUS_ADDITIONAL, resp, &resp_len, sizeof(resp), &iso_e);
+    if(err != MfpOk || resp_len < 2 || resp[resp_len - 2] != 0x91 || resp[resp_len - 1] != 0x00)
+        return MfpErrorProtocol;
+
+    uint8_t uid_len = (uint8_t)(resp_len - 2);
+    if(uid_len > 7) uid_len = 7;
+    memcpy(out->uid, resp, uid_len);
+    out->uid_len = uid_len;
+
+    out->sl = (MfpSecurityLevel)((out->hw_subtype >> 4) & 0x0F);
+    if(out->sl < MfpSL1 || out->sl > MfpSL3) out->sl = MfpSL1;
+    out->size = (out->hw_storage & 0x1F) >= 0x13 ? MfpSize4K : MfpSize2K;
+
+    if(out->hw_vendor != 0x04) return MfpErrorNotMfp;
+    return MfpOk;
+}
+
+/* ---- GetVersion (dispatcher: tries native, then ISO7816-wrapped) ---- */
+
+MfpError mfp_poller_read_version(
+    void* iso4a_poller,
+    MfpVersion* out,
+    int* out_iso_err,
+    uint8_t* out_raw_resp,
+    uint8_t* out_raw_len) {
+    Iso14443_4aPoller* poller = (Iso14443_4aPoller*)iso4a_poller;
+
+    MfpError err =
+        mfp_poller_read_version_native(poller, out, out_iso_err, out_raw_resp, out_raw_len);
+    if(err == MfpOk) return err;
+
+    /* Native form failed (comm error, or a non-MFP-shaped response like
+     * "67 00"/wrong length) — retry assuming ISO7816 wrapping. This
+     * overwrites out_raw_resp/out_raw_len with the wrapped attempt's
+     * response, which is what's actually useful to see when both fail. */
+    return mfp_poller_read_version_wrapped(poller, out, out_iso_err, out_raw_resp, out_raw_len);
 }
 
 /* ---- SL probe ---- */

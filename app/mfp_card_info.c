@@ -139,6 +139,24 @@ void mfp_card_info_format(
         } else {
             append_field(out, "GetVersion Raw", "(no response bytes)");
         }
+
+        /* If GetVersion got at least as far as frame 1 (even if a later
+         * frame then failed), show what it decoded — this identifies
+         * the actual chip (vendor/type/subtype) even when it isn't a
+         * MIFARE Plus we can read sectors from. */
+        if(version->hw_vendor != 0 || version->hw_type != 0) {
+            furi_string_printf(
+                val,
+                "V:%02X T:%02X ST:%02X\nMaj:%02X Min:%02X\nStor:%02X Proto:%02X",
+                version->hw_vendor,
+                version->hw_type,
+                version->hw_subtype,
+                version->hw_major,
+                version->hw_minor,
+                version->hw_storage,
+                version->hw_proto);
+            append_field(out, "HW Version", furi_string_get_cstr(val));
+        }
     } else {
         /* --- Card type (parsed from ATS historical bytes when available) --- */
         const char* type_name = "MIFARE Plus";
