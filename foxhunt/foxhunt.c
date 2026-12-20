@@ -240,11 +240,27 @@ static void foxhunt_app_free(FoxHuntApp* app) {
  * does NOT just return false for an out-of-band value, it calls
  * furi_crash() and reboots the whole device. So this check is done
  * entirely in plain arithmetic here, before anything ever gets near the
- * radio HAL, rather than by asking the HAL "is this valid?". */
+ * radio HAL, rather than by asking the HAL "is this valid?".
+ *
+ * The CC1101's PLL can only be programmed in steps of
+ * 26 MHz / 2^16 =~ 396.73 Hz. Both furi_hal_subghz_set_frequency() and the
+ * band-range check downstream of it operate on the *quantized* frequency
+ * the chip actually ends up programmed to, not the value that was asked
+ * for - and that quantization always rounds towards zero, so it can land
+ * up to ~400 Hz on the wrong side of a band edge. Asking for exactly
+ * 378,000,000 Hz can therefore get silently re-quantized to ~377,999,755 Hz
+ * and crash, even though 378,000,000 itself is "in range". A margin well
+ * above that ~400 Hz of slack keeps every value we ever hand to the radio
+ * comfortably clear of all six edges, in both directions. */
+#define FOXHUNT_BAND_EDGE_MARGIN_HZ 20000u
+
 static bool foxhunt_frequency_in_valid_band(uint32_t freq) {
-    return (freq >= 281000000 && freq <= 361000000) ||
-           (freq >= 378000000 && freq <= 481000000) ||
-           (freq >= 749000000 && freq <= 962000000);
+    return (freq >= 281000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
+            freq <= 361000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ) ||
+           (freq >= 378000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
+            freq <= 481000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ) ||
+           (freq >= 749000000u + FOXHUNT_BAND_EDGE_MARGIN_HZ &&
+            freq <= 962000000u - FOXHUNT_BAND_EDGE_MARGIN_HZ);
 }
 
 static void foxhunt_try_step(FoxHuntApp* app, int32_t delta_hz) {
