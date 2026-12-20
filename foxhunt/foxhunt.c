@@ -234,12 +234,25 @@ static void foxhunt_app_free(FoxHuntApp* app) {
     free(app);
 }
 
-static void foxhunt_try_step(FoxHuntApp* app, const SubGhzDevice* device, int32_t delta_hz) {
+/* The CC1101/RF-switch combination on the Flipper only covers these three
+ * bands (matches furi_hal_subghz_is_frequency_valid). IMPORTANT: that HAL
+ * function - and subghz_devices_is_frequency_valid() built on top of it -
+ * does NOT just return false for an out-of-band value, it calls
+ * furi_crash() and reboots the whole device. So this check is done
+ * entirely in plain arithmetic here, before anything ever gets near the
+ * radio HAL, rather than by asking the HAL "is this valid?". */
+static bool foxhunt_frequency_in_valid_band(uint32_t freq) {
+    return (freq >= 281000000 && freq <= 361000000) ||
+           (freq >= 378000000 && freq <= 481000000) ||
+           (freq >= 749000000 && freq <= 962000000);
+}
+
+static void foxhunt_try_step(FoxHuntApp* app, int32_t delta_hz) {
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uint32_t candidate = app->freq_hz + delta_hz;
     furi_mutex_release(app->mutex);
 
-    if(subghz_devices_is_frequency_valid(device, candidate)) {
+    if(foxhunt_frequency_in_valid_band(candidate)) {
         furi_mutex_acquire(app->mutex, FuriWaitForever);
         app->freq_hz = candidate;
         app->ref_set = false; /* noise floor is frequency-specific */
@@ -288,16 +301,16 @@ int32_t foxhunt_app_entry(void* p) {
             if(event.type == InputTypeShort || event.type == InputTypeRepeat) {
                 switch(event.key) {
                 case InputKeyLeft:
-                    foxhunt_try_step(app, app->device, -FOXHUNT_STEP_FINE_HZ);
+                    foxhunt_try_step(app, -FOXHUNT_STEP_FINE_HZ);
                     break;
                 case InputKeyRight:
-                    foxhunt_try_step(app, app->device, FOXHUNT_STEP_FINE_HZ);
+                    foxhunt_try_step(app, FOXHUNT_STEP_FINE_HZ);
                     break;
                 case InputKeyUp:
-                    foxhunt_try_step(app, app->device, FOXHUNT_STEP_COARSE_HZ);
+                    foxhunt_try_step(app, FOXHUNT_STEP_COARSE_HZ);
                     break;
                 case InputKeyDown:
-                    foxhunt_try_step(app, app->device, -FOXHUNT_STEP_COARSE_HZ);
+                    foxhunt_try_step(app, -FOXHUNT_STEP_COARSE_HZ);
                     break;
                 case InputKeyOk:
                     if(event.type == InputTypeShort) {
