@@ -8,6 +8,7 @@ on:
       - "jam_detector/**"
       - "foxhunt/**"
       - "spectrum_analyzer/**"
+      - "bugsweep/**"
       - ".github/workflows/build-unleashed.yml"
 
 permissions:
@@ -40,10 +41,12 @@ jobs:
           cp -r app-src/foxhunt unleashed-firmware/applications_user/foxhunt
           rm -rf unleashed-firmware/applications_user/spectrum_analyzer
           cp -r app-src/spectrum_analyzer unleashed-firmware/applications_user/spectrum_analyzer
+          rm -rf unleashed-firmware/applications_user/bugsweep
+          cp -r app-src/bugsweep unleashed-firmware/applications_user/bugsweep
 
       - name: Build the FAPs
         working-directory: unleashed-firmware
-        run: ./fbt fap_mfp_reader fap_jam_detector fap_foxhunt fap_spectrum_analyzer
+        run: ./fbt fap_mfp_reader fap_jam_detector fap_foxhunt fap_spectrum_analyzer fap_bugsweep
 
       - name: Upload the compiled .fap files
         uses: actions/upload-artifact@v4
@@ -54,6 +57,7 @@ jobs:
             unleashed-firmware/build/f7-firmware-DC/.extapps/jam_detector.fap
             unleashed-firmware/build/f7-firmware-DC/.extapps/foxhunt.fap
             unleashed-firmware/build/f7-firmware-DC/.extapps/spectrum_analyzer.fap
+            unleashed-firmware/build/f7-firmware-DC/.extapps/bugsweep.fap
           if-no-files-found: error
 
       - name: Commit the compiled .fap files back into this repo
@@ -64,12 +68,13 @@ jobs:
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/jam_detector.fap releases/jam_detector-unleashed.fap
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/foxhunt.fap releases/foxhunt-unleashed.fap
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/spectrum_analyzer.fap releases/spectrum_analyzer-fixed-unleashed.fap
+          cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/bugsweep.fap releases/bugsweep-unleashed.fap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f releases/mfp_reader-unleashed.fap releases/jam_detector-unleashed.fap releases/foxhunt-unleashed.fap releases/spectrum_analyzer-fixed-unleashed.fap
+          git add -f releases/mfp_reader-unleashed.fap releases/jam_detector-unleashed.fap releases/foxhunt-unleashed.fap releases/spectrum_analyzer-fixed-unleashed.fap releases/bugsweep-unleashed.fap
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Build mfp_reader.fap, jam_detector.fap, foxhunt.fap and spectrum_analyzer.fap for Unleashed Firmware [skip ci]"
+            git commit -m "Build mfp_reader.fap, jam_detector.fap, foxhunt.fap, spectrum_analyzer.fap and bugsweep.fap for Unleashed Firmware [skip ci]"
             git push origin HEAD:main
           fi
