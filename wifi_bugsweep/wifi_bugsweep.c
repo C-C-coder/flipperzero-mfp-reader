@@ -21,22 +21,39 @@
  * firmware. Confirmed against the user's own board: hardware ESP32-C5,
  * Marauder v1.10.1, native 2.4 GHz + 5 GHz dual-band.
  *
- * Two modes, switched with Left/Right:
+ * Three modes, cycled with Left/Right:
  *
- *  - WiFi:   drives periodic "scanap" / "stopscan" / "list -a" cycles and
- *            watches the serial text for access-point lines. Like the
- *            Sub-GHz Bug Sweep, OK re-learns the current set of access
- *            points as the known baseline; anything NOT in that baseline
- *            that keeps reappearing over several cycles is flagged - i.e.
- *            a WiFi transmitter that showed up after you learned the room
- *            and stuck around (a planted AP/camera), not just "any router".
+ *  - WiFi:     drives periodic "scanap" / "stopscan" / "list -a" cycles and
+ *              watches the serial text for access-point lines. Like the
+ *              Sub-GHz Bug Sweep, OK re-learns the current set of access
+ *              points as the known baseline; anything NOT in that baseline
+ *              that keeps reappearing over several cycles is flagged - i.e.
+ *              a WiFi transmitter that showed up after you learned the room
+ *              and stuck around (a planted AP/camera), not just "any router".
  *
- *  - Drohne: drives Marauder's own built-in Remote ID detector
- *            ("remoteid scan" once, then "remoteid list" every couple of
- *            seconds). Any drone broadcasting Remote ID is itself the
- *            alert - no baseline needed. Marauder's own serial format for
- *            "remoteid list" is "<index> <rssi> <id> [<distance>km]" per
- *            line, which is parsed directly.
+ *  - Drohne:   drives Marauder's own built-in Remote ID detector
+ *              ("remoteid scan" once, then "remoteid list" every couple of
+ *              seconds). Any drone broadcasting Remote ID is itself the
+ *              alert - no baseline needed. Marauder's own serial format for
+ *              "remoteid list" is "<index> <rssi> <id> [<distance>km]" per
+ *              line, which is parsed directly.
+ *
+ *  - Bewegung: drives Marauder's own CSI-based WiFi motion sensor
+ *              ("csimotion"). One quick "scanap"/"stopscan" first to get at
+ *              least one AP into Marauder's list, then "csimotion start 0"
+ *              targets whichever AP that scan found first (closest/
+ *              strongest in practice, but not guaranteed - there is no
+ *              on-screen AP picker in this app). From there the ESP32 does
+ *              all the work and streams a status line on its own roughly
+ *              once a second: "CSI motion | state=... | motion=... |
+ *              reliability=... | ... | calibration=...%% | ..." - this is
+ *              parsed for the "state"/"motion"/"reliability"/"calibration"
+ *              fields (exact field names and format confirmed against
+ *              Marauder's own CsiMotionMonitor.cpp). The first ~30s are
+ *              always "CALIBRATING" and the board must be kept still during
+ *              that window, same as in the official companion app. OK
+ *              sends "csimotion recalibrate" to reset the baseline (e.g.
+ *              after moving the board or furniture).
  *
  * The WiFi-side exact wording of "list -a" could not be confirmed against
  * the firmware source from here, so that path also falls back to a
@@ -56,8 +73,10 @@
 #define WBS_WIFI_STOP_GAP_MS 300
 #define WBS_WIFI_CYCLE_GAP_MS 1500
 #define WBS_DRONE_LIST_MS 2000
+#define WBS_MOTION_IDLE_MS 60000
 
-typedef enum { WbsModeWifi = 0, WbsModeDrone = 1 } WbsMode;
+typedef enum { WbsModeWifi = 0, WbsModeDrone = 1, WbsModeMotion = 2 } WbsMode;
+#define WBS_MODE_COUNT 3
 
 typedef struct {
     char id[24];
@@ -91,6 +110,13 @@ typedef struct {
     uint8_t phase;
 
     char status[24];
+
+    /* Bewegung (CSI motion) mode - a single fused sensor, not a list */
+    char motion_state[12];
+    uint8_t motion_score;
+    uint8_t motion_reliability;
+    uint8_t motion_calib;
+    bool motion_alarm;
 } WifiBugsweepApp;
 
 /* ---------- UART plumbing (furi_hal_serial, same HAL every GPIO companion
@@ -181,6 +207,32 @@ static bool wbs_find_rssi(const char* line, int16_t* out) {
     return false;
 }
 
+/* "key=value | ..." field extraction for Marauder's "CSI motion | state=...
+ * | motion=... | reliability=... | ... | calibration=...%% | ..." status
+ * line (CsiMotionMonitor::printStatus). Values are bounded by the next
+ * '|' rather than whitespace, since state=LOW DATA itself contains a
+ * space. */
+static void wbs_extract_field(const char* line, const char* key, char* out, size_t out_size) {
+    out[0] = '\0';
+    const char* p = strstr(line, key);
+    if(!p) return;
+    p += strlen(key);
+    size_t n = 0;
+    while(p[n] != '\0' && p[n] != '|' && n + 1 < out_size) n++;
+    while(n > 0 && p[n - 1] == ' ') n--;
+    memcpy(out, p, n);
+    out[n] = '\0';
+}
+
+static uint8_t wbs_extract_u8(const char* line, const char* key) {
+    const char* p = strstr(line, key);
+    if(!p) return 0;
+    int val = atoi(p + strlen(key));
+    if(val < 0) val = 0;
+    if(val > 255) val = 255;
+    return (uint8_t)val;
+}
+
 static WbsEntry* wbs_find_or_alloc(WifiBugsweepApp* app, const char* id) {
     WbsEntry* oldest = NULL;
     for(int i = 0; i < WBS_MAX_ENTRIES; i++) {
@@ -194,6 +246,30 @@ static WbsEntry* wbs_find_or_alloc(WifiBugsweepApp* app, const char* id) {
 
 static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
     uint32_t now = furi_get_tick();
+
+    if(app->mode == WbsModeMotion) {
+        /* only react to the CSI motion status line itself */
+        if(!strstr(line, "CSI motion")) return;
+        char state[12];
+        wbs_extract_field(line, "state=", state, sizeof(state));
+        if(state[0] == '\0') return;
+        uint8_t motion = wbs_extract_u8(line, "motion=");
+        uint8_t reliability = wbs_extract_u8(line, "reliability=");
+        uint8_t calib = wbs_extract_u8(line, "calibration=");
+
+        furi_mutex_acquire(app->mutex, FuriWaitForever);
+        strncpy(app->motion_state, state, sizeof(app->motion_state) - 1);
+        app->motion_state[sizeof(app->motion_state) - 1] = '\0';
+        app->motion_score = motion;
+        app->motion_reliability = reliability;
+        app->motion_calib = calib;
+        /* MOTION requires 2 consecutive high-confidence samples on the
+         * firmware side already (its own hysteresis) - treat it, and only
+         * it, as the alert; POSSIBLE/STILL/CALIBRATING stay silent. */
+        app->motion_alarm = (strcmp(state, "MOTION") == 0);
+        furi_mutex_release(app->mutex);
+        return;
+    }
 
     if(app->mode == WbsModeDrone) {
         /* "<idx> <rssi> <id> [<dist>km]" straight from Marauder's own
@@ -327,6 +403,7 @@ static void wbs_prune_and_check(WifiBugsweepApp* app) {
         }
         if(e->alarm) any = true;
     }
+    if(app->motion_alarm) any = true;
     app->any_alarm = any;
     furi_mutex_release(app->mutex);
 }
@@ -337,7 +414,17 @@ static void wbs_enter_mode(WifiBugsweepApp* app, WbsMode mode) {
     app->mode = mode;
     app->phase = 0;
     app->next_tick = furi_get_tick();
-    snprintf(app->status, sizeof(app->status), mode == WbsModeWifi ? "WLAN" : "Drohne");
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->motion_state[0] = '\0';
+    app->motion_score = 0;
+    app->motion_reliability = 0;
+    app->motion_calib = 0;
+    app->motion_alarm = false;
+    furi_mutex_release(app->mutex);
+
+    const char* label = mode == WbsModeWifi ? "WLAN" : mode == WbsModeDrone ? "Drohne" : "Bewegung";
+    snprintf(app->status, sizeof(app->status), "%s", label);
 }
 
 static void wbs_run_cycle(WifiBugsweepApp* app) {
@@ -362,7 +449,7 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
             app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_CYCLE_GAP_MS);
             break;
         }
-    } else {
+    } else if(app->mode == WbsModeDrone) {
         if(app->phase == 0) {
             wbs_send_cmd(app, "remoteid scan");
             app->phase = 1;
@@ -370,6 +457,31 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
         } else {
             wbs_send_cmd(app, "remoteid list");
             app->next_tick = now + furi_ms_to_ticks(WBS_DRONE_LIST_MS);
+        }
+    } else {
+        /* Bewegung: one-time setup (find an AP, point csimotion at it),
+         * then nothing to send - the ESP32 streams its own status line
+         * about once a second on its own for as long as csimotion runs. */
+        switch(app->phase) {
+        case 0:
+            wbs_send_cmd(app, "scanap");
+            app->phase = 1;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
+            break;
+        case 1:
+            wbs_send_cmd(app, "stopscan");
+            app->phase = 2;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
+            break;
+        case 2:
+            /* AP index 0 = whichever AP that scanap just found first */
+            wbs_send_cmd(app, "csimotion start 0");
+            app->phase = 3;
+            app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
+            break;
+        default:
+            app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
+            break;
         }
     }
 }
@@ -385,6 +497,12 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     WbsMode mode = app->mode;
     char status[24];
     strncpy(status, app->status, sizeof(status));
+    char motion_state[12];
+    strncpy(motion_state, app->motion_state, sizeof(motion_state));
+    motion_state[sizeof(motion_state) - 1] = '\0';
+    uint8_t motion_score = app->motion_score;
+    uint8_t motion_reliability = app->motion_reliability;
+    uint8_t motion_calib = app->motion_calib;
     furi_mutex_release(app->mutex);
 
     canvas_clear(canvas);
@@ -394,41 +512,63 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
     canvas_draw_line(canvas, 0, 12, 127, 12);
 
-    int row = 0;
-    int shown = 0;
-    for(int i = 0; i < WBS_MAX_ENTRIES && shown < 4; i++) {
-        if(!entries[i].used) continue;
-        char line[64];
-        if(mode == WbsModeDrone) {
-            snprintf(
-                line,
-                sizeof(line),
-                "%s %ddBm%s%s",
-                entries[i].id,
-                entries[i].rssi,
-                entries[i].extra[0] ? " " : "",
-                entries[i].extra);
+    if(mode == WbsModeMotion) {
+        char line1[32];
+        if(motion_state[0] == '\0') {
+            canvas_draw_str(canvas, 2, 26, "Suche AP...");
+        } else if(strcmp(motion_state, "CALIBRATING") == 0) {
+            snprintf(line1, sizeof(line1), "Kalibriere: %u%%", motion_calib);
+            canvas_draw_str(canvas, 2, 26, line1);
+            canvas_draw_str(canvas, 2, 40, "Board still halten!");
         } else {
-            snprintf(
-                line,
-                sizeof(line),
-                "%s %ddBm %s",
-                entries[i].id,
-                entries[i].rssi,
-                entries[i].known ? "" : (entries[i].alarm ? "NEU!" : "..."));
+            const char* label = strcmp(motion_state, "MOTION") == 0     ? "BEWEGUNG!" :
+                                 strcmp(motion_state, "POSSIBLE") == 0  ? "evtl. Bewegung" :
+                                 strcmp(motion_state, "STILL") == 0     ? "Ruhig" :
+                                 strcmp(motion_state, "LOW DATA") == 0  ? "zu wenig Daten" :
+                                                                          motion_state;
+            canvas_draw_str(canvas, 2, 26, label);
+            snprintf(line1, sizeof(line1), "M:%u R:%u", motion_score, motion_reliability);
+            canvas_draw_str(canvas, 2, 40, line1);
         }
-        canvas_draw_str(canvas, 2, 24 + row * 11, line);
-        row++;
-        shown++;
-    }
+    } else {
+        int row = 0;
+        int shown = 0;
+        for(int i = 0; i < WBS_MAX_ENTRIES && shown < 4; i++) {
+            if(!entries[i].used) continue;
+            char line[64];
+            if(mode == WbsModeDrone) {
+                snprintf(
+                    line,
+                    sizeof(line),
+                    "%s %ddBm%s%s",
+                    entries[i].id,
+                    entries[i].rssi,
+                    entries[i].extra[0] ? " " : "",
+                    entries[i].extra);
+            } else {
+                snprintf(
+                    line,
+                    sizeof(line),
+                    "%s %ddBm %s",
+                    entries[i].id,
+                    entries[i].rssi,
+                    entries[i].known ? "" : (entries[i].alarm ? "NEU!" : "..."));
+            }
+            canvas_draw_str(canvas, 2, 24 + row * 11, line);
+            row++;
+            shown++;
+        }
 
-    if(shown == 0) {
-        canvas_draw_str(canvas, 2, 30, "Suche...");
+        if(shown == 0) {
+            canvas_draw_str(canvas, 2, 30, "Suche...");
+        }
     }
 
     canvas_draw_line(canvas, 0, 53, 127, 53);
     if(mode == WbsModeWifi) {
         canvas_draw_str(canvas, 2, 63, "OK:lernen </>:Modus");
+    } else if(mode == WbsModeMotion) {
+        canvas_draw_str(canvas, 2, 63, "OK:Rekalib. </>:Modus");
     } else {
         canvas_draw_str(canvas, 2, 63, "</>: Modus wechseln");
     }
@@ -480,8 +620,10 @@ int32_t wifi_bugsweep_app_entry(void* p) {
                     exit_loop = true;
                 } else if(event.key == InputKeyOk && app->mode == WbsModeWifi) {
                     wbs_learn_baseline(app);
+                } else if(event.key == InputKeyOk && app->mode == WbsModeMotion) {
+                    wbs_send_cmd(app, "csimotion recalibrate");
                 } else if(event.key == InputKeyLeft || event.key == InputKeyRight) {
-                    wbs_enter_mode(app, app->mode == WbsModeWifi ? WbsModeDrone : WbsModeWifi);
+                    wbs_enter_mode(app, (WbsMode)((app->mode + 1) % WBS_MODE_COUNT));
                 }
             }
         }
