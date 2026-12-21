@@ -39,19 +39,24 @@
  *              line, which is parsed directly.
  *
  *  - Bewegung: drives Marauder's own CSI-based WiFi motion sensor
- *              ("csimotion"). One quick "scanap"/"stopscan" first to get at
- *              least one AP into Marauder's list, then "csimotion start 0"
- *              targets whichever AP that scan found first (closest/
- *              strongest in practice, but not guaranteed - there is no
- *              on-screen AP picker in this app). From there the ESP32 does
- *              all the work and streams a status line on its own roughly
- *              once a second: "CSI motion | state=... | motion=... |
- *              reliability=... | ... | calibration=...%% | ..." - this is
- *              parsed for the "state"/"motion"/"reliability"/"calibration"
- *              fields (exact field names and format confirmed against
- *              Marauder's own CsiMotionMonitor.cpp). The first ~30s are
- *              always "CALIBRATING" and the board must be kept still during
- *              that window, same as in the official companion app. OK
+ *              ("csimotion"). First runs "scanap"/"stopscan" for a few
+ *              seconds and shows every AP it saw (BSSID + RSSI) as a
+ *              scrollable list - Up/Down moves the cursor, OK picks one and
+ *              sends "csimotion start <n>". The list position "n" is not
+ *              guessed: Marauder assigns each genuinely-new AP the next
+ *              index in its internal list in the exact order its "new AP"
+ *              line appears on serial, so the position we display an AP at
+ *              in our own list (built from that same serial stream, in the
+ *              same order) is the same index the firmware itself uses.
+ *              From there the ESP32 does all the work and streams a status
+ *              line on its own roughly once a second: "CSI motion |
+ *              state=... | motion=... | reliability=... | ... |
+ *              calibration=...%% | ..." - this is parsed for the
+ *              "state"/"motion"/"reliability"/"calibration" fields (exact
+ *              field names and format confirmed against Marauder's own
+ *              CsiMotionMonitor.cpp). The first ~30s are always
+ *              "CALIBRATING" and the board must be kept still during that
+ *              window, same as in the official companion app. OK then
  *              sends "csimotion recalibrate" to reset the baseline (e.g.
  *              after moving the board or furniture).
  *
@@ -74,9 +79,19 @@
 #define WBS_WIFI_CYCLE_GAP_MS 1500
 #define WBS_DRONE_LIST_MS 2000
 #define WBS_MOTION_IDLE_MS 60000
+#define WBS_MOTION_PICK_MS 4000
+#define WBS_PICK_MAX 8
+#define WBS_PICK_VISIBLE 4
 
 typedef enum { WbsModeWifi = 0, WbsModeDrone = 1, WbsModeMotion = 2 } WbsMode;
 #define WBS_MODE_COUNT 3
+
+/* Bewegung (CSI motion) sub-phases, kept in app->phase while mode ==
+ * WbsModeMotion: 0/1 = scanning for APs, 2 = scan done, waiting for the
+ * user to pick one with Up/Down + OK, 3 = csimotion running on the chosen
+ * AP. */
+#define WBS_MOTION_PHASE_PICK_WAIT 2
+#define WBS_MOTION_PHASE_RUNNING 3
 
 typedef struct {
     char id[24];
@@ -111,7 +126,13 @@ typedef struct {
 
     char status[24];
 
-    /* Bewegung (CSI motion) mode - a single fused sensor, not a list */
+    /* Bewegung (CSI motion) mode: AP picker (phase 0-2), then a single
+     * fused sensor reading once csimotion is running (phase 3) */
+    bool picking;
+    uint8_t pick_count;
+    uint8_t pick_cursor;
+    WbsEntry pick_entries[WBS_PICK_MAX];
+
     char motion_state[12];
     uint8_t motion_score;
     uint8_t motion_reliability;
@@ -248,7 +269,41 @@ static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
     uint32_t now = furi_get_tick();
 
     if(app->mode == WbsModeMotion) {
-        /* only react to the CSI motion status line itself */
+        if(app->picking) {
+            /* AP picker: same generic MAC+RSSI scan as WiFi mode. Marauder
+             * assigns each genuinely-new AP the next index in
+             * access_points, in the exact order its "new AP" line is
+             * printed - so the order we see these lines in IS the AP
+             * index csimotion later wants, as long as we don't skip or
+             * double-count any. */
+            char mac[20];
+            if(!wbs_find_mac(line, mac, sizeof(mac))) return;
+            int16_t rssi = -100;
+            wbs_find_rssi(line, &rssi);
+
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            if(app->pick_count < WBS_PICK_MAX) {
+                bool dup = false;
+                for(int i = 0; i < app->pick_count; i++) {
+                    if(strcmp(app->pick_entries[i].id, mac) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if(!dup) {
+                    WbsEntry* e = &app->pick_entries[app->pick_count];
+                    strncpy(e->id, mac, sizeof(e->id) - 1);
+                    e->id[sizeof(e->id) - 1] = '\0';
+                    e->rssi = rssi;
+                    e->used = true;
+                    app->pick_count++;
+                }
+            }
+            furi_mutex_release(app->mutex);
+            return;
+        }
+
+        /* not picking anymore: only react to the CSI motion status line */
         if(!strstr(line, "CSI motion")) return;
         char state[12];
         wbs_extract_field(line, "state=", state, sizeof(state));
@@ -416,6 +471,10 @@ static void wbs_enter_mode(WifiBugsweepApp* app, WbsMode mode) {
     app->next_tick = furi_get_tick();
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->picking = false;
+    app->pick_count = 0;
+    app->pick_cursor = 0;
+    memset(app->pick_entries, 0, sizeof(app->pick_entries));
     app->motion_state[0] = '\0';
     app->motion_score = 0;
     app->motion_reliability = 0;
@@ -459,27 +518,28 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
             app->next_tick = now + furi_ms_to_ticks(WBS_DRONE_LIST_MS);
         }
     } else {
-        /* Bewegung: one-time setup (find an AP, point csimotion at it),
-         * then nothing to send - the ESP32 streams its own status line
+        /* Bewegung: scan for APs, let the user pick one with Up/Down + OK
+         * (handled in the input loop, which sends "csimotion start
+         * <picked index>" and advances to WBS_MOTION_PHASE_RUNNING), then
+         * nothing more to send - the ESP32 streams its own status line
          * about once a second on its own for as long as csimotion runs. */
         switch(app->phase) {
         case 0:
             wbs_send_cmd(app, "scanap");
+            app->picking = true;
             app->phase = 1;
-            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
+            app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_PICK_MS);
             break;
         case 1:
             wbs_send_cmd(app, "stopscan");
-            app->phase = 2;
-            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
-            break;
-        case 2:
-            /* AP index 0 = whichever AP that scanap just found first */
-            wbs_send_cmd(app, "csimotion start 0");
-            app->phase = 3;
+            app->picking = false;
+            app->phase = WBS_MOTION_PHASE_PICK_WAIT;
             app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
             break;
         default:
+            /* WBS_MOTION_PHASE_PICK_WAIT: waiting on the user.
+             * WBS_MOTION_PHASE_RUNNING: csimotion already running, the
+             * ESP32 streams status on its own. Nothing to do either way. */
             app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
             break;
         }
@@ -495,6 +555,7 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     WbsEntry entries[WBS_MAX_ENTRIES];
     memcpy(entries, app->entries, sizeof(entries));
     WbsMode mode = app->mode;
+    uint8_t phase = app->phase;
     char status[24];
     strncpy(status, app->status, sizeof(status));
     char motion_state[12];
@@ -503,6 +564,10 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     uint8_t motion_score = app->motion_score;
     uint8_t motion_reliability = app->motion_reliability;
     uint8_t motion_calib = app->motion_calib;
+    uint8_t pick_count = app->pick_count;
+    uint8_t pick_cursor = app->pick_cursor;
+    WbsEntry pick_entries[WBS_PICK_MAX];
+    memcpy(pick_entries, app->pick_entries, sizeof(pick_entries));
     furi_mutex_release(app->mutex);
 
     canvas_clear(canvas);
@@ -512,10 +577,32 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
     canvas_draw_line(canvas, 0, 12, 127, 12);
 
-    if(mode == WbsModeMotion) {
+    if(mode == WbsModeMotion && phase < WBS_MOTION_PHASE_PICK_WAIT) {
+        canvas_draw_str(canvas, 2, 26, "Suche APs...");
+    } else if(mode == WbsModeMotion && phase == WBS_MOTION_PHASE_PICK_WAIT) {
+        if(pick_count == 0) {
+            canvas_draw_str(canvas, 2, 26, "Kein AP gefunden");
+            canvas_draw_str(canvas, 2, 40, "OK: nochmal scannen");
+        } else {
+            uint8_t window_start =
+                (pick_cursor >= WBS_PICK_VISIBLE) ? pick_cursor - (WBS_PICK_VISIBLE - 1) : 0;
+            int row = 0;
+            for(uint8_t i = window_start; i < pick_count && row < WBS_PICK_VISIBLE; i++, row++) {
+                char line[64];
+                snprintf(
+                    line,
+                    sizeof(line),
+                    "%c%s %ddBm",
+                    i == pick_cursor ? '>' : ' ',
+                    pick_entries[i].id,
+                    pick_entries[i].rssi);
+                canvas_draw_str(canvas, 2, 24 + row * 11, line);
+            }
+        }
+    } else if(mode == WbsModeMotion) {
         char line1[32];
         if(motion_state[0] == '\0') {
-            canvas_draw_str(canvas, 2, 26, "Suche AP...");
+            canvas_draw_str(canvas, 2, 26, "Starte...");
         } else if(strcmp(motion_state, "CALIBRATING") == 0) {
             snprintf(line1, sizeof(line1), "Kalibriere: %u%%", motion_calib);
             canvas_draw_str(canvas, 2, 26, line1);
@@ -567,7 +654,10 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     canvas_draw_line(canvas, 0, 53, 127, 53);
     if(mode == WbsModeWifi) {
         canvas_draw_str(canvas, 2, 63, "OK:lernen </>:Modus");
-    } else if(mode == WbsModeMotion) {
+    } else if(mode == WbsModeMotion && phase == WBS_MOTION_PHASE_PICK_WAIT) {
+        canvas_draw_str(
+            canvas, 2, 63, pick_count > 0 ? "Hoch/Runter OK:Start" : "OK:nochmal </>:Modus");
+    } else if(mode == WbsModeMotion && phase >= WBS_MOTION_PHASE_RUNNING) {
         canvas_draw_str(canvas, 2, 63, "OK:Rekalib. </>:Modus");
     } else {
         canvas_draw_str(canvas, 2, 63, "</>: Modus wechseln");
@@ -620,8 +710,39 @@ int32_t wifi_bugsweep_app_entry(void* p) {
                     exit_loop = true;
                 } else if(event.key == InputKeyOk && app->mode == WbsModeWifi) {
                     wbs_learn_baseline(app);
-                } else if(event.key == InputKeyOk && app->mode == WbsModeMotion) {
+                } else if(
+                    event.key == InputKeyOk && app->mode == WbsModeMotion &&
+                    app->phase == WBS_MOTION_PHASE_PICK_WAIT) {
+                    furi_mutex_acquire(app->mutex, FuriWaitForever);
+                    uint8_t chosen = app->pick_cursor;
+                    uint8_t count = app->pick_count;
+                    furi_mutex_release(app->mutex);
+                    if(count > 0) {
+                        char cmd[32];
+                        snprintf(cmd, sizeof(cmd), "csimotion start %u", chosen);
+                        wbs_send_cmd(app, cmd);
+                        app->phase = WBS_MOTION_PHASE_RUNNING;
+                        app->next_tick = furi_get_tick() + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
+                    } else {
+                        /* nothing found - scan again from scratch */
+                        wbs_enter_mode(app, WbsModeMotion);
+                    }
+                } else if(
+                    event.key == InputKeyOk && app->mode == WbsModeMotion &&
+                    app->phase >= WBS_MOTION_PHASE_RUNNING) {
                     wbs_send_cmd(app, "csimotion recalibrate");
+                } else if(
+                    event.key == InputKeyUp && app->mode == WbsModeMotion &&
+                    app->phase == WBS_MOTION_PHASE_PICK_WAIT) {
+                    furi_mutex_acquire(app->mutex, FuriWaitForever);
+                    if(app->pick_cursor > 0) app->pick_cursor--;
+                    furi_mutex_release(app->mutex);
+                } else if(
+                    event.key == InputKeyDown && app->mode == WbsModeMotion &&
+                    app->phase == WBS_MOTION_PHASE_PICK_WAIT) {
+                    furi_mutex_acquire(app->mutex, FuriWaitForever);
+                    if(app->pick_cursor + 1 < app->pick_count) app->pick_cursor++;
+                    furi_mutex_release(app->mutex);
                 } else if(event.key == InputKeyLeft || event.key == InputKeyRight) {
                     wbs_enter_mode(app, (WbsMode)((app->mode + 1) % WBS_MODE_COUNT));
                 }
