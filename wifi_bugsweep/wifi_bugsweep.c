@@ -181,19 +181,6 @@ static bool wbs_find_rssi(const char* line, int16_t* out) {
     return false;
 }
 
-static bool wbs_find_km(const char* line, char* out, size_t out_size) {
-    const char* p = strstr(line, "km");
-    if(!p) return false;
-    const char* start = p;
-    while(start > line && (isdigit((unsigned char)start[-1]) || start[-1] == '.')) start--;
-    if(start == p) return false;
-    size_t n = (size_t)(p - start) + 2;
-    if(n >= out_size) n = out_size - 1;
-    memcpy(out, start, n);
-    out[n] = '\0';
-    return true;
-}
-
 static WbsEntry* wbs_find_or_alloc(WifiBugsweepApp* app, const char* id) {
     WbsEntry* oldest = NULL;
     for(int i = 0; i < WBS_MAX_ENTRIES; i++) {
@@ -389,14 +376,6 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
 
 /* ---------- UI ---------- */
 
-static void wbs_draw_bar(Canvas* canvas, int32_t x, int32_t y, int32_t w, int32_t h, float frac) {
-    if(frac < 0.0f) frac = 0.0f;
-    if(frac > 1.0f) frac = 1.0f;
-    canvas_draw_frame(canvas, x, y, w, h);
-    int32_t fill = (int32_t)((float)(w - 2) * frac);
-    if(fill > 0) canvas_draw_box(canvas, x + 1, y + 1, fill, h - 2);
-}
-
 static void wbs_draw_callback(Canvas* canvas, void* context) {
     WifiBugsweepApp* app = context;
 
@@ -419,7 +398,7 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     int shown = 0;
     for(int i = 0; i < WBS_MAX_ENTRIES && shown < 4; i++) {
         if(!entries[i].used) continue;
-        char line[40];
+        char line[64];
         if(mode == WbsModeDrone) {
             snprintf(
                 line,
