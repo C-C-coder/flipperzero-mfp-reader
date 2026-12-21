@@ -551,9 +551,13 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
 static void wbs_draw_callback(Canvas* canvas, void* context) {
     WifiBugsweepApp* app = context;
 
+    /* This runs on the GUI service's own (small, shared) stack, not the
+     * app's thread - so no full-array stack copies here (that overflowed
+     * it once already: WBS_MAX_ENTRIES=20 + WBS_PICK_MAX=8 WbsEntry
+     * structs on the stack at once is close to 2KB). Hold the mutex for
+     * the whole draw instead and read app->entries/app->pick_entries by
+     * index; only tiny scalars get copied out. */
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    WbsEntry entries[WBS_MAX_ENTRIES];
-    memcpy(entries, app->entries, sizeof(entries));
     WbsMode mode = app->mode;
     uint8_t phase = app->phase;
     char status[24];
@@ -566,9 +570,6 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     uint8_t motion_calib = app->motion_calib;
     uint8_t pick_count = app->pick_count;
     uint8_t pick_cursor = app->pick_cursor;
-    WbsEntry pick_entries[WBS_PICK_MAX];
-    memcpy(pick_entries, app->pick_entries, sizeof(pick_entries));
-    furi_mutex_release(app->mutex);
 
     canvas_clear(canvas);
     canvas_set_font(canvas, FontPrimary);
@@ -594,8 +595,8 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
                     sizeof(line),
                     "%c%s %ddBm",
                     i == pick_cursor ? '>' : ' ',
-                    pick_entries[i].id,
-                    pick_entries[i].rssi);
+                    app->pick_entries[i].id,
+                    app->pick_entries[i].rssi);
                 canvas_draw_str(canvas, 2, 24 + row * 11, line);
             }
         }
@@ -621,25 +622,25 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
         int row = 0;
         int shown = 0;
         for(int i = 0; i < WBS_MAX_ENTRIES && shown < 4; i++) {
-            if(!entries[i].used) continue;
+            if(!app->entries[i].used) continue;
             char line[64];
             if(mode == WbsModeDrone) {
                 snprintf(
                     line,
                     sizeof(line),
                     "%s %ddBm%s%s",
-                    entries[i].id,
-                    entries[i].rssi,
-                    entries[i].extra[0] ? " " : "",
-                    entries[i].extra);
+                    app->entries[i].id,
+                    app->entries[i].rssi,
+                    app->entries[i].extra[0] ? " " : "",
+                    app->entries[i].extra);
             } else {
                 snprintf(
                     line,
                     sizeof(line),
                     "%s %ddBm %s",
-                    entries[i].id,
-                    entries[i].rssi,
-                    entries[i].known ? "" : (entries[i].alarm ? "NEU!" : "..."));
+                    app->entries[i].id,
+                    app->entries[i].rssi,
+                    app->entries[i].known ? "" : (app->entries[i].alarm ? "NEU!" : "..."));
             }
             canvas_draw_str(canvas, 2, 24 + row * 11, line);
             row++;
@@ -662,6 +663,8 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     } else {
         canvas_draw_str(canvas, 2, 63, "</>: Modus wechseln");
     }
+
+    furi_mutex_release(app->mutex);
 }
 
 static void wbs_input_callback(InputEvent* input_event, void* context) {
