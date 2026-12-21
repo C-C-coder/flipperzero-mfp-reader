@@ -1,0 +1,15 @@
+App(
+    appid="wifi_bugsweep",
+    name="WiFi Bug Sweep",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="wifi_bugsweep_app_entry",
+    requires=["gui", "notification"],
+    stack_size=2 * 1024,
+    fap_category="GPIO",
+    fap_icon="icons/wifi_bugsweep_10px.png",
+    fap_icon_assets="icons",
+    fap_version=(1, 0),
+    fap_description="2.4/5 GHz Bug Sweep (neue WLAN-Sender) und Drohnen-Detektor (Remote ID) ueber ein ESP32 Marauder GPIO-Devboard",
+    fap_author="Defensor7",
+    sources=["*.c"],
+)

@@ -10,6 +10,7 @@ on:
       - "spectrum_analyzer/**"
       - "bugsweep/**"
       - "tpms_bridge/**"
+      - "wifi_bugsweep/**"
       - ".github/workflows/build-unleashed.yml"
 
 permissions:
@@ -46,10 +47,12 @@ jobs:
           cp -r app-src/bugsweep unleashed-firmware/applications_user/bugsweep
           rm -rf unleashed-firmware/applications_user/tpms_bridge
           cp -r app-src/tpms_bridge unleashed-firmware/applications_user/tpms_bridge
+          rm -rf unleashed-firmware/applications_user/wifi_bugsweep
+          cp -r app-src/wifi_bugsweep unleashed-firmware/applications_user/wifi_bugsweep
 
       - name: Build the FAPs
         working-directory: unleashed-firmware
-        run: ./fbt fap_mfp_reader fap_jam_detector fap_foxhunt fap_spectrum_analyzer fap_bugsweep fap_tpms_bridge
+        run: ./fbt fap_mfp_reader fap_jam_detector fap_foxhunt fap_spectrum_analyzer fap_bugsweep fap_tpms_bridge fap_wifi_bugsweep
 
       - name: Upload the compiled .fap files
         uses: actions/upload-artifact@v4
@@ -62,6 +65,7 @@ jobs:
             unleashed-firmware/build/f7-firmware-DC/.extapps/spectrum_analyzer.fap
             unleashed-firmware/build/f7-firmware-DC/.extapps/bugsweep.fap
             unleashed-firmware/build/f7-firmware-DC/.extapps/tpms_bridge.fap
+            unleashed-firmware/build/f7-firmware-DC/.extapps/wifi_bugsweep.fap
           if-no-files-found: error
 
       - name: Commit the compiled .fap files back into this repo
@@ -74,12 +78,13 @@ jobs:
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/spectrum_analyzer.fap releases/spectrum_analyzer-fixed-unleashed.fap
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/bugsweep.fap releases/bugsweep-unleashed.fap
           cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/tpms_bridge.fap releases/tpms_bridge-unleashed.fap
+          cp ../unleashed-firmware/build/f7-firmware-DC/.extapps/wifi_bugsweep.fap releases/wifi_bugsweep-unleashed.fap
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f releases/mfp_reader-unleashed.fap releases/jam_detector-unleashed.fap releases/foxhunt-unleashed.fap releases/spectrum_analyzer-fixed-unleashed.fap releases/bugsweep-unleashed.fap releases/tpms_bridge-unleashed.fap
+          git add -f releases/mfp_reader-unleashed.fap releases/jam_detector-unleashed.fap releases/foxhunt-unleashed.fap releases/spectrum_analyzer-fixed-unleashed.fap releases/bugsweep-unleashed.fap releases/tpms_bridge-unleashed.fap releases/wifi_bugsweep-unleashed.fap
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Build mfp_reader.fap, jam_detector.fap, foxhunt.fap, spectrum_analyzer.fap, bugsweep.fap and tpms_bridge.fap for Unleashed Firmware [skip ci]"
+            git commit -m "Build mfp_reader.fap, jam_detector.fap, foxhunt.fap, spectrum_analyzer.fap, bugsweep.fap, tpms_bridge.fap and wifi_bugsweep.fap for Unleashed Firmware [skip ci]"
             git push origin HEAD:main
           fi
