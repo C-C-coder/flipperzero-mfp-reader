@@ -161,6 +161,8 @@ jobs:
           INPUT_BIN=$BUILD_DIR/esp32_marauder.ino.bin
           OUTPUT_BIN=esp32_marauder_${VERSION}_${DATE}_esp32c5devkitc1.bin
           mv "$INPUT_BIN" "$BUILD_DIR/$OUTPUT_BIN"
+          mkdir -p releases
+          cp "$BUILD_DIR/$OUTPUT_BIN" "releases/update.bin"
           echo "artifact_name=$OUTPUT_BIN" >> $GITHUB_ENV
           echo "artifact_path=$BUILD_DIR/$OUTPUT_BIN" >> $GITHUB_ENV
 
@@ -170,3 +172,15 @@ jobs:
           name: ${{ env.artifact_name }}
           path: ${{ env.artifact_path }}
           retention-days: 5
+
+      - name: Commit firmware binary to repo (releases/update.bin)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f releases/update.bin
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Build Marauder ${{ env.artifact_name }} for ESP32-C5 DevKit (MARAUDER_C5) [skip ci]"
+            git push origin HEAD:main
+          fi
