@@ -8,7 +8,7 @@ App(
     fap_category="GPIO",
     fap_icon="icons/wifi_bt_foxhunt_10px.png",
     fap_icon_assets="icons",
-    fap_version=(1, 7),
+    fap_version=(1, 8),
     fap_description="RSSI-Peilhilfe (Balken/Ton/Vibration) fuer einen gewaehlten WLAN-Access-Point, WLAN-Client-Geraet (Handy/Laptop) oder Bluetooth-Geraet, ueber ein ESP32 Marauder GPIO-Devboard",
     fap_author="Defensor7",
     sources=["*.c"],

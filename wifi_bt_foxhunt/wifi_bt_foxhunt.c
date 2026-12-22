@@ -699,7 +699,12 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
             canvas_draw_str_aligned(canvas, 126, 38, AlignRight, AlignBottom, line);
         }
 
-        canvas_draw_line(canvas, 0, 57, 127, 57);
+        /* y=57 (6px above the baseline of the text below) was too tight -
+         * FontSecondary's glyphs reach high enough above their baseline
+         * that the line cut straight through "Zurueck:Liste OK:Ton an/
+         * aus". Matches the Picking-stage divider's spacing (10px clear
+         * above its own bottom-row text) instead of colliding with it. */
+        canvas_draw_line(canvas, 0, 54, 127, 54);
         canvas_draw_str(
             canvas, 2, 63, audio_enabled ? "Zurueck:Liste OK:Ton aus" : "Zurueck:Liste OK:Ton an");
     }
