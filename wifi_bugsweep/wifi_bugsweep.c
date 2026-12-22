@@ -61,17 +61,25 @@
  *                companion app. OK then sends "csimotion recalibrate" to
  *                reset the baseline (e.g. after moving the board/furniture).
  *
- *  - Bluetooth:  same idea as WiFi mode but for BLE: "recon ble" / "stopscan"
- *                / "list -b" cycles. Marauder's "list -b" (the "-b" branch
- *                of LIST_AP_CMD) prints "[<index>][RSSI:<rssi>] <name>" per
- *                seen BLE device - parsed directly, keyed by name. Caveat:
- *                unlike "list -a", "list -b" does not expose a BLE address,
- *                only the advertised name and RSSI, so two different
- *                unnamed devices can't be told apart and will collapse into
- *                one entry; named devices (most beacons/trackers/headphones)
- *                work fine. Also needs the ESP32 firmware build to have
- *                Bluetooth compiled in (HAS_BT) - if "recon ble" does
- *                nothing, that is almost certainly why.
+ *  - Bluetooth:  same idea as WiFi mode but for BLE: "stopscan" / "recon ble"
+ *                / "stopscan" / "list -b" cycles. The extra "stopscan"
+ *                right before "recon ble" is required, not cosmetic -
+ *                Marauder's own RECON_CMD handler refuses to start Recon at
+ *                all while wifi_scan_obj.scanning() is still true (prints
+ *                "Stop the current scan before starting Recon" and does
+ *                nothing), so without a settle gap first, "recon ble" can
+ *                silently no-op forever. Marauder's "list -b" (the "-b"
+ *                branch of LIST_AP_CMD) prints "[<index>][RSSI:<rssi>]
+ *                <name>" per seen BLE device - parsed directly, keyed by
+ *                name. Caveat: unlike "list -a", "list -b" does not expose
+ *                a BLE address, only the advertised name and RSSI, so two
+ *                different unnamed devices can't be told apart and will
+ *                collapse into one entry; named devices (most
+ *                beacons/trackers/headphones) work fine. Also needs the
+ *                ESP32 firmware build to have Bluetooth compiled in
+ *                (HAS_BT) - confirmed present in the "MARAUDER_C5"/
+ *                "XIAO_ESP32_C5" board profiles in Marauder's own
+ *                configs.h.
  */
 
 #define WBS_UART_BAUD 115200
@@ -575,15 +583,28 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
             app->next_tick = now + furi_ms_to_ticks(WBS_DRONE_LIST_MS);
         }
     } else if(app->mode == WbsModeBluetooth) {
+        /* Marauder's "recon ble" (unlike "scanall") refuses to start at all
+         * while it still thinks any scan is active - CommandLine.cpp's
+         * RECON_CMD handler checks "if (wifi_scan_obj.scanning())" and, if
+         * so, just prints "Stop the current scan before starting Recon"
+         * and does nothing, silently, forever. So always force a
+         * "stopscan" and give the ESP32 a moment to actually settle
+         * *immediately* before every "recon ble", not just once when the
+         * mode is first entered. */
         switch(app->phase) {
         case 0:
-            wbs_send_cmd(app, "recon ble");
+            wbs_send_cmd(app, "stopscan");
             app->phase = 1;
-            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
             break;
         case 1:
-            wbs_send_cmd(app, "stopscan");
+            wbs_send_cmd(app, "recon ble");
             app->phase = 2;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
+            break;
+        case 2:
+            wbs_send_cmd(app, "stopscan");
+            app->phase = 3;
             app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
             break;
         default:
