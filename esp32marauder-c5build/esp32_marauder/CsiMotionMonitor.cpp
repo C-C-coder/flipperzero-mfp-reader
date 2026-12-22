@@ -40,8 +40,23 @@ bool CsiMotionMonitor::takeWiFi() {
     return false;
   wifi_owned_ = true;
   if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
-      esp_wifi_start() != ESP_OK ||
-      esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE) != ESP_OK ||
+      esp_wifi_start() != ESP_OK)
+    return false;
+
+  #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_SOC_WIFI_MAC_VERSION_NUM == 3
+    // The C5's radio can only sit on one band at a time and otherwise
+    // defaults to 2.4 GHz - without this, esp_wifi_set_channel() below
+    // silently leaves the radio on the wrong band whenever the chosen AP
+    // is on 5 GHz (channel > 14), and CSI motion then never sees a single
+    // frame from it no matter how close you stand. That looks exactly
+    // like "not enough data" (INSUFFICIENT_SAMPLES/"LOW DATA"), but it is
+    // really "listening on the wrong band". Ignore the return value: on a
+    // chip build without real 5 GHz support this is a harmless no-op, and
+    // either way esp_wifi_set_channel() right below is the real gate.
+    esp_wifi_set_band_mode(channel_ > 14 ? WIFI_BAND_MODE_5G_ONLY : WIFI_BAND_MODE_2G_ONLY);
+  #endif
+
+  if (esp_wifi_set_channel(channel_, WIFI_SECOND_CHAN_NONE) != ESP_OK ||
       esp_wifi_set_promiscuous(true) != ESP_OK)
     return false;
 
