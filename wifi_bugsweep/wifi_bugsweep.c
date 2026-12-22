@@ -177,6 +177,8 @@ typedef struct {
     uint8_t motion_score;
     uint8_t motion_reliability;
     uint8_t motion_calib;
+    uint8_t motion_rate; /* CSI samples/sec actually received (diagnostic) */
+    uint8_t motion_channel; /* WiFi channel csimotion is actually tuned to */
     bool motion_alarm;
 
     /* Maintenance: long-press Back sends "update -s" (SD-card firmware
@@ -407,6 +409,15 @@ static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
         uint8_t motion = wbs_extract_u8(line, "motion=");
         uint8_t reliability = wbs_extract_u8(line, "reliability=");
         uint8_t calib = wbs_extract_u8(line, "calibration=");
+        /* Diagnostics only - not shown anywhere else - to tell "zero CSI
+         * frames ever arrive" (rate stays 0, likely wrong band/channel or
+         * a CSI-driver problem) apart from "frames arrive but too few/
+         * unreliable for the model's thresholds" (rate > 0, still LOW
+         * DATA/POSSIBLE). "channel=" also tells 2.4 vs 5 GHz (>14 = 5GHz)
+         * for the AP actually picked, which the picker list itself never
+         * shows. */
+        uint8_t rate = wbs_extract_u8(line, "rate=");
+        uint8_t channel = wbs_extract_u8(line, "channel=");
 
         furi_mutex_acquire(app->mutex, FuriWaitForever);
         strncpy(app->motion_state, state, sizeof(app->motion_state) - 1);
@@ -414,6 +425,8 @@ static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
         app->motion_score = motion;
         app->motion_reliability = reliability;
         app->motion_calib = calib;
+        app->motion_rate = rate;
+        app->motion_channel = channel;
         /* MOTION requires 2 consecutive high-confidence samples on the
          * firmware side already (its own hysteresis) - treat it, and only
          * it, as the alert; POSSIBLE/STILL/CALIBRATING stay silent. */
@@ -579,6 +592,8 @@ static void wbs_enter_mode(WifiBugsweepApp* app, WbsMode mode) {
     app->motion_score = 0;
     app->motion_reliability = 0;
     app->motion_calib = 0;
+    app->motion_rate = 0;
+    app->motion_channel = 0;
     app->motion_alarm = false;
     furi_mutex_release(app->mutex);
 
@@ -704,6 +719,8 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     uint8_t motion_score = app->motion_score;
     uint8_t motion_reliability = app->motion_reliability;
     uint8_t motion_calib = app->motion_calib;
+    uint8_t motion_rate = app->motion_rate;
+    uint8_t motion_channel = app->motion_channel;
     uint8_t pick_count = app->pick_count;
     uint8_t pick_cursor = app->pick_cursor;
     char fw_version[20];
@@ -776,7 +793,17 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
                                                                           motion_state;
             canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, label);
             snprintf(line1, sizeof(line1), "M:%u R:%u", motion_score, motion_reliability);
-            canvas_draw_str(canvas, 2, WBS_CONTENT_Y1, line1);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0 + WBS_CONTENT_ROW_H, line1);
+            /* Diagnostic row: Rate is CSI samples/sec actually captured
+             * (0 here, persistently, is the tell that nothing is being
+             * received at all - wrong band/channel or a CSI capture
+             * problem - vs. a nonzero-but-too-low rate, which points at
+             * the model's thresholds instead). Ch is the channel csimotion
+             * is actually tuned to (>14 = 5 GHz), which the AP picker list
+             * above never shows. */
+            char line2[32];
+            snprintf(line2, sizeof(line2), "Rate:%u Ch:%u", motion_rate, motion_channel);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0 + 2 * WBS_CONTENT_ROW_H, line2);
         }
     } else {
         int row = 0;
