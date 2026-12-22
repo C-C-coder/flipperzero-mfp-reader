@@ -99,6 +99,18 @@
 #define WBS_PICK_VISIBLE 3
 #define WBS_VISIBLE_ROWS 3
 
+/* Content area starts below the title/firmware-version header block (which
+ * occupies y=0..~20) and ends above the footer separator at y=53. Rows used
+ * to start at y=24 with an 11px pitch, which visually clashed with the
+ * firmware-version line baseline at y=20 - its glyphs (ascenders included)
+ * reach up to roughly that same y=24 top edge of the first row. Starting
+ * further down with a slightly tighter pitch keeps every row clear of it
+ * while still leaving 3 rows (or the AP picker's 3 visible rows) comfortably
+ * inside the content area. */
+#define WBS_CONTENT_Y0 31
+#define WBS_CONTENT_ROW_H 9
+#define WBS_CONTENT_Y1 (WBS_CONTENT_Y0 + 14) /* second line of a two-line message */
+
 typedef enum {
     WbsModeWifi = 0,
     WbsModeDrone = 1,
@@ -727,11 +739,11 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     }
 
     if(mode == WbsModeMotion && phase < WBS_MOTION_PHASE_PICK_WAIT) {
-        canvas_draw_str(canvas, 2, 26, "Suche APs...");
+        canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, "Suche APs...");
     } else if(mode == WbsModeMotion && phase == WBS_MOTION_PHASE_PICK_WAIT) {
         if(pick_count == 0) {
-            canvas_draw_str(canvas, 2, 26, "Kein AP gefunden");
-            canvas_draw_str(canvas, 2, 40, "OK: nochmal scannen");
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, "Kein AP gefunden");
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y1, "OK: nochmal scannen");
         } else {
             uint8_t window_start =
                 (pick_cursor >= WBS_PICK_VISIBLE) ? pick_cursor - (WBS_PICK_VISIBLE - 1) : 0;
@@ -745,26 +757,26 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
                     i == pick_cursor ? '>' : ' ',
                     app->pick_entries[i].id,
                     app->pick_entries[i].rssi);
-                canvas_draw_str(canvas, 2, 24 + row * 11, line);
+                canvas_draw_str(canvas, 2, WBS_CONTENT_Y0 + row * WBS_CONTENT_ROW_H, line);
             }
         }
     } else if(mode == WbsModeMotion) {
         char line1[32];
         if(motion_state[0] == '\0') {
-            canvas_draw_str(canvas, 2, 26, "Starte...");
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, "Starte...");
         } else if(strcmp(motion_state, "CALIBRATING") == 0) {
             snprintf(line1, sizeof(line1), "Kalibriere: %u%%", motion_calib);
-            canvas_draw_str(canvas, 2, 26, line1);
-            canvas_draw_str(canvas, 2, 40, "Board still halten!");
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, line1);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y1, "Board still halten!");
         } else {
             const char* label = strcmp(motion_state, "MOTION") == 0     ? "BEWEGUNG!" :
                                  strcmp(motion_state, "POSSIBLE") == 0  ? "evtl. Bewegung" :
                                  strcmp(motion_state, "STILL") == 0     ? "Ruhig" :
                                  strcmp(motion_state, "LOW DATA") == 0  ? "zu wenig Daten" :
                                                                           motion_state;
-            canvas_draw_str(canvas, 2, 26, label);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, label);
             snprintf(line1, sizeof(line1), "M:%u R:%u", motion_score, motion_reliability);
-            canvas_draw_str(canvas, 2, 40, line1);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y1, line1);
         }
     } else {
         int row = 0;
@@ -790,13 +802,13 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
                     app->entries[i].rssi,
                     app->entries[i].known ? "" : (app->entries[i].alarm ? "NEU!" : "..."));
             }
-            canvas_draw_str(canvas, 2, 24 + row * 11, line);
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0 + row * WBS_CONTENT_ROW_H, line);
             row++;
             shown++;
         }
 
         if(shown == 0) {
-            canvas_draw_str(canvas, 2, 30, "Suche...");
+            canvas_draw_str(canvas, 2, WBS_CONTENT_Y0, "Suche...");
         }
     }
 

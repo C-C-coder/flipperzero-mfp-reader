@@ -8,7 +8,7 @@ App(
     fap_category="GPIO",
     fap_icon="icons/wifi_bugsweep_10px.png",
     fap_icon_assets="icons",
-    fap_version=(1, 3),
+    fap_version=(1, 4),
     fap_description="2.4/5 GHz Bug Sweep (neue WLAN-Sender + Bluetooth), Drohnen-Detektor (Remote ID) und WLAN-Bewegungssensor (CSI Motion) ueber ein ESP32 Marauder GPIO-Devboard. Firmware-Version wird angezeigt; langer Druck auf Zurueck startet ein SD-Karten-Firmware-Update (update -s)",
     fap_author="Defensor7",
     sources=["*.c"],

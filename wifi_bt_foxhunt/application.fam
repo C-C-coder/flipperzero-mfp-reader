@@ -1,0 +1,15 @@
+App(
+    appid="wifi_bt_foxhunt",
+    name="WiFi/BT Fox Hunt",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="wifi_bt_foxhunt_app_entry",
+    requires=["gui", "notification"],
+    stack_size=2 * 1024,
+    fap_category="GPIO",
+    fap_icon="icons/wifi_bt_foxhunt_10px.png",
+    fap_icon_assets="icons",
+    fap_version=(1, 0),
+    fap_description="RSSI-Peilhilfe (Balken/Ton/Vibration) fuer einen gewaehlten WLAN-Access-Point oder Bluetooth-Geraet, ueber ein ESP32 Marauder GPIO-Devboard",
+    fap_author="Defensor7",
+    sources=["*.c"],
+)
