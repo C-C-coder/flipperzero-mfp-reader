@@ -13108,7 +13108,18 @@ void WiFiScan::runFoxHunt(uint32_t currentTime) {
               this->changeChannel(next_channel);
             #endif
           }
-          else
+          // Only re-tune when actually needed - this branch runs on every
+          // ~100ms UI tick while locked on, and changeChannel() re-runs
+          // esp_wifi_set_band_mode()+esp_wifi_set_channel() (plus a 1ms
+          // delay) even when nothing changes. On the C5's dual-band radio
+          // that redundant churn ~10x/second was disrupting the very
+          // promiscuous capture this mode depends on, making a WiFi
+          // target go "stale" (and hop off its channel looking for it
+          // elsewhere) far more often than its beacon interval should
+          // ever allow - seen as "Kein Signal" that doesn't recover once
+          // it happens, since re-finding the right channel by hopping
+          // ~65 channels at ~100ms each is mostly luck.
+          else if (this->set_channel != this->fox_hunt_target.channel)
             this->changeChannel(this->fox_hunt_target.channel);
 
           int targ_rssi = this->fox_hunt_target.rssi;
