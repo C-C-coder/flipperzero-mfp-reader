@@ -222,14 +222,19 @@ static bool wbs_parse_name_and_rssi(
     char* name_out,
     size_t name_out_size,
     int16_t* rssi_out) {
-    char buf[WBS_LINE_MAX];
+    /* This runs on the UART RX worker thread, which only has a small
+     * (2KB) stack - keep these local buffers small. A WiFi SSID is at
+     * most 32 bytes (802.11 spec), so "<essid> <rssi> (selected)" never
+     * gets anywhere near 80 bytes, and an SSID practically never
+     * tokenizes into more than a handful of space-separated words. */
+    char buf[80];
     strncpy(buf, rest, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
 
-    char* toks[32];
+    char* toks[10];
     int n = 0;
     char* tok = strtok(buf, " ");
-    while(tok && n < 32) {
+    while(tok && n < 10) {
         toks[n++] = tok;
         tok = strtok(NULL, " ");
     }
@@ -763,7 +768,11 @@ int32_t wifi_bugsweep_app_entry(void* p) {
     notification_message(app->notifications, &sequence_display_backlight_enforce_on);
 
     app->rx_stream = furi_stream_buffer_alloc(2048, 1);
-    app->rx_thread = furi_thread_alloc_ex("WbsUartRx", 1024, wbs_rx_worker, app);
+    /* 1024 was too tight once wbs_process_line started calling into the
+     * "list -a"/"list -b" parsers a few frames deep (that combination is
+     * what crashed with "MPU fault, possibly stack overflow" in WLAN and
+     * Bewegung mode) - give this thread real headroom. */
+    app->rx_thread = furi_thread_alloc_ex("WbsUartRx", 2048, wbs_rx_worker, app);
     furi_thread_start(app->rx_thread);
     wbs_rx_thread_id = furi_thread_get_id(app->rx_thread);
 
