@@ -653,6 +653,13 @@ extern "C" {
           else if ((wifi_scan_obj.currentScanMode == BT_SCAN_ALL) ||
                    (wifi_scan_obj.currentScanMode == BT_SCAN_IBEACON) ||
                    (wifi_scan_obj.currentScanMode == BT_SCAN_FOX_HUNT)) {
+            // Count every advertisement the controller delivers here, before
+            // any "already seen"/duplicate filtering below - a repeat-MAC
+            // flood never reaches the "Device: " print further down, but it
+            // still belongs in a jamming-detector's event rate.
+            if (wifi_scan_obj.currentScanMode == BT_SCAN_ALL)
+              wifi_scan_obj.bt_scan_all_raw_count++;
+
             if (buf >= 0)
             {
               BleDevice ble_device;
@@ -1348,6 +1355,13 @@ extern "C" {
           else if ((wifi_scan_obj.currentScanMode == BT_SCAN_ALL) ||
                    (wifi_scan_obj.currentScanMode == BT_SCAN_IBEACON) ||
                    (wifi_scan_obj.currentScanMode == BT_SCAN_FOX_HUNT)) {
+            // Count every advertisement the controller delivers here, before
+            // any "already seen"/duplicate filtering below - a repeat-MAC
+            // flood never reaches the "Device: " print further down, but it
+            // still belongs in a jamming-detector's event rate.
+            if (wifi_scan_obj.currentScanMode == BT_SCAN_ALL)
+              wifi_scan_obj.bt_scan_all_raw_count++;
+
             if (buf >= 0)
             {
               BleDevice ble_device;
@@ -13224,6 +13238,18 @@ void WiFiScan::main(uint32_t currentTime)
     if (currentTime - initTime >= 250) {
       initTime = millis();
       this->channelHop(true);
+    }
+  }
+  else if (currentScanMode == BT_SCAN_ALL) {
+    // BT_SCAN_ALL itself isn't serviced anywhere else in main() - it's one
+    // long-lived NimBLE scan with no periodic restart/hop. Piggyback the
+    // raw-advertisement-rate report (see bt_scan_all_raw_count) on the same
+    // once-a-second cadence other modes use here.
+    if (currentTime - this->bt_scan_all_raw_last_ms >= 1000) {
+      this->bt_scan_all_raw_last_ms = currentTime;
+      Serial.print(F("BTRATE: "));
+      Serial.println(this->bt_scan_all_raw_count);
+      this->bt_scan_all_raw_count = 0;
     }
   }
   else if (currentScanMode == BT_SCAN_FOX_HUNT) {

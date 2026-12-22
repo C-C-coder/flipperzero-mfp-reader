@@ -963,6 +963,17 @@ class WiFiScan
     volatile bool bt_cb_busy = false;
     volatile bool bt_pending_clear = false;
 
+    /* Raw (un-deduplicated) BLE advertisement counter for BT_SCAN_ALL,
+     * incremented once per advertisement the controller delivers to the
+     * callback, before any "already seen" filtering - so a flood of
+     * repeat advertisements from the same MAC still shows up here, unlike
+     * the per-unique-device "Device: " serial line. Printed and reset
+     * about once a second from main(). Used by the WiFi/BT Jam Detector
+     * app to measure a true BLE advertisement rate rather than a
+     * new-device-discovery rate. */
+    volatile uint32_t bt_scan_all_raw_count = 0;
+    uint32_t bt_scan_all_raw_last_ms = 0;
+
     bool send_deauth = false;
 
     bool processRemoteIdWifiFrame(const uint8_t* frame, size_t length,

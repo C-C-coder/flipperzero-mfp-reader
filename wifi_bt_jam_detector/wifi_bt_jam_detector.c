@@ -30,17 +30,26 @@
  *   - WiFi mode sends Marauder's "sniffdeauth", which reports every
  *     deauthentication/disassociation management frame it overhears while
  *     hopping all the channels this board's radio supports (2.4 GHz
- *     1-14 and, since this is the dual-band ESP32-C5, 5 GHz as well).
- *     A healthy network produces only the occasional one of these (a
- *     device actually disconnecting); a deauth/disassoc flood - the
- *     classic "WiFi jammer" - produces a continuous stream of them. Split
- *     into a 2.4 GHz and a 5 GHz row so a flood aimed at only one band
- *     doesn't get diluted into the other's quiet baseline.
- *   - Bluetooth mode sends "sniffbt" (general BLE advertisement sniff) and
- *     tracks advertisements/second. Ordinary BLE devices nearby already
- *     advertise fairly often (more so in a smart-home-dense house), so
- *     this baseline is expected to be nonzero - the alarm margin scales
- *     with it rather than using a near-zero absolute threshold like WiFi.
+ *     1-14 and, since this is the dual-band ESP32-C5, 5 GHz as well) -
+ *     but only once Marauder's "ChanHop" setting is turned on, which it
+ *     is NOT by default (it otherwise just parks on one channel and
+ *     silently never hops), so this app explicitly turns it on every time
+ *     it enters WiFi mode. A healthy network produces only the occasional
+ *     deauth/disassoc frame (a device actually disconnecting); a flood -
+ *     the classic "WiFi jammer" - produces a continuous stream of them.
+ *     Split into a 2.4 GHz and a 5 GHz row so a flood aimed at only one
+ *     band doesn't get diluted into the other's quiet baseline.
+ *   - Bluetooth mode sends "sniffbt" (general BLE advertisement sniff).
+ *     Marauder only prints a line for each NEWLY-seen device, which would
+ *     miss a flood of repeat advertisements from one fixed spoofed MAC -
+ *     so the firmware has been extended to also print a once-a-second
+ *     "BTRATE: <n>" line counting every advertisement the controller
+ *     handed over, before any such de-duplication, and that is the number
+ *     this app tracks as advertisements/second. Ordinary BLE devices
+ *     nearby already advertise fairly often (more so in a smart-home-
+ *     dense house), so this baseline is expected to be nonzero - the
+ *     alarm margin scales with it rather than using a near-zero absolute
+ *     threshold like WiFi.
  *
  * This is receive-only sniffing, same as the Sub-GHz Jam Detector: it
  * never transmits, so it can't be used to attack anything itself.
@@ -145,13 +154,25 @@ static void jam_process_wifi_line(JamApp* app, const char* line) {
     furi_mutex_release(app->mutex);
 }
 
-/* "sniffbt" prints one line per advertisement seen: "<rssi> Device:
- * <name or mac>". Any such line is one advertisement. */
+/* "sniffbt" starts BT_SCAN_ALL, which prints one "<rssi> Device: <name or
+ * mac>" line per NEWLY-seen device - but repeat advertisements from an
+ * already-known device (including a flood of them from one fixed MAC) are
+ * filtered out before that print, both in the BLE controller's own
+ * duplicate cache and in Marauder's "already seen" device list, so that
+ * line alone would miss a same-MAC flood entirely and only catch a
+ * MAC-rotating one. Firmware has been extended to also print a once-a-
+ * second "BTRATE: <n>" line counting every advertisement the controller
+ * handed to the app, before any such filtering - that is the real
+ * advertisement rate, and what we track here. */
 static void jam_process_bt_line(JamApp* app, const char* line) {
-    if(!strstr(line, " Device: ")) return;
+    const char* p = strstr(line, "BTRATE: ");
+    if(!p) return;
+    char* endp = NULL;
+    long count = strtol(p + 8, &endp, 10);
+    if(endp == p + 8 || count < 0) return;
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    if(app->channel_count > 0) app->channels[0].window_count++;
+    if(app->channel_count > 0) app->channels[0].window_count += (uint32_t)count;
     furi_mutex_release(app->mutex);
 }
 
@@ -228,7 +249,21 @@ static void jam_enter_mode(JamApp* app, JamMode mode) {
     app->window_start_tick = furi_get_tick();
     furi_mutex_release(app->mutex);
 
-    jam_send_cmd(app, mode == JamModeWifi ? "sniffdeauth" : "sniffbt");
+    if(mode == JamModeWifi) {
+        /* "sniffdeauth" only actually hops across channels (needed to see
+         * both bands on this chip) while Marauder's own "ChanHop" setting
+         * is on - and it ships OFF by default, in which case the sniff
+         * silently parks on a single channel forever. Turn it on before
+         * every WiFi-mode start so this app isn't blind to anything not on
+         * whatever channel happened to be set. This is a persisted device
+         * setting, not just for this session, but channel hopping while
+         * sniffing is the behaviour every other mode here already assumes. */
+        jam_send_cmd(app, "settings -s ChanHop enable");
+        furi_delay_ms(100);
+        jam_send_cmd(app, "sniffdeauth");
+    } else {
+        jam_send_cmd(app, "sniffbt");
+    }
 }
 
 /* ---------- per-second window evaluation (baseline/alarm logic, same
