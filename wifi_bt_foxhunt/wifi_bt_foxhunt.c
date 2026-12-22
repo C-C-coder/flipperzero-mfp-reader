@@ -58,6 +58,18 @@
  * distinguishable by their index/RSSI (each still gets its own row and
  * can be locked onto correctly), just not by a readable name. Named
  * devices (most beacons/trackers/headphones) are unaffected.
+ *
+ * Also BLE-specific: Marauder's internal BLE device table is capped: once
+ * full, it silently evicts the oldest not-yet-selected device and reuses
+ * its list index for whatever shows up next. Since Picking now scans
+ * continuously in the background (see below), a longer time spent
+ * deciding in the picker raises the odds of this happening before OK is
+ * pressed. fh_process_line() re-syncs each row's name whenever its index
+ * is reported with a different name, so the picker (and whatever gets
+ * locked on OK) always matches Marauder's current idea of what is at
+ * that index - without this, homing could end up silently tracking a
+ * different, unrelated device with RSSI that has nothing to do with the
+ * real target's distance.
  */
 
 #define FH_UART_BAUD 115200
@@ -358,6 +370,26 @@ static void fh_process_line(FhApp* app, const char* line) {
             bool same = keyed_by_idx ? app->pick_entries[i].idx == idx :
                                         strcmp(app->pick_entries[i].id, name) == 0;
             if(same) {
+                if(keyed_by_idx && strcmp(app->pick_entries[i].id, name) != 0) {
+                    /* Marauder's BLE device table is capped (64/128
+                     * entries); once full it evicts the oldest
+                     * not-yet-locked device and reuses that same list
+                     * index for whatever shows up next, so an idx can
+                     * quietly start referring to a completely different
+                     * physical device while Picking keeps running in
+                     * the background. Re-sync the name here so the
+                     * picker (and whatever idx gets locked on OK) always
+                     * reflects whichever device Marauder currently has
+                     * at that index - otherwise the row could still
+                     * read e.g. "65\" QLED" while secretly tracking some
+                     * unrelated nearby phone/earbuds that drifted into
+                     * the same slot, which homes in on RSSI that has
+                     * nothing to do with the real target's distance.
+                     * Not a concern for WiFi: access_points never evicts
+                     * (memoryGuardedAdd only ever appends or refuses). */
+                    strncpy(app->pick_entries[i].id, name, sizeof(app->pick_entries[i].id) - 1);
+                    app->pick_entries[i].id[sizeof(app->pick_entries[i].id) - 1] = '\0';
+                }
                 app->pick_entries[i].rssi = rssi;
                 app->pick_entries[i].channel = channel;
                 found = true;
