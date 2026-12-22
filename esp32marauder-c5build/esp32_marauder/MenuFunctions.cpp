@@ -5341,7 +5341,23 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
                 screenName(access_points->get(i).essid) : screenMac(macToString(access_points->get(i).bssid));
             this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
               const AccessPoint& ap = access_points->get(i);
-              if (!csi_motion_obj.start(ap.bssid, ap.essid, ap.channel)) {
+              // See CommandLine.cpp's "csimotion start" handler: fold in
+              // this AP's already-seen client devices as extra CSI
+              // sources, same reasoning.
+              uint8_t extra_targets[CsiMotionMonitor::kMaxExtraTargets][6];
+              uint16_t extra_target_count = 0;
+              for (int s = 0; s < ap.stations->size() &&
+                              extra_target_count < CsiMotionMonitor::kMaxExtraTargets;
+                   s++) {
+                const int station_index = ap.stations->get(s);
+                if (station_index < 0 || station_index >= stations->size())
+                  continue;
+                memcpy(extra_targets[extra_target_count],
+                       stations->get(station_index).mac, 6);
+                extra_target_count++;
+              }
+              if (!csi_motion_obj.start(ap.bssid, ap.essid, ap.channel,
+                                        extra_targets, extra_target_count)) {
                 display_obj.clearScreen();
                 display_obj.showCenterText("CSI start failed", SCREEN_HEIGHT / 2);
                 delay(1500);

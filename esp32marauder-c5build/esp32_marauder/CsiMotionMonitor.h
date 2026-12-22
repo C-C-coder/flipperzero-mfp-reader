@@ -10,7 +10,19 @@
 
 class CsiMotionMonitor {
  public:
-  bool start(const uint8_t target[6], const String& name, uint8_t channel);
+  // Maximum number of client-device (station) MACs that can ride along
+  // with the chosen AP as extra CSI sources (kept small: each is its own
+  // CsiMotionModel/queue slot, and updateFusion()'s "3 best" logic is
+  // already tuned for a handful of candidates, not dozens).
+  static constexpr uint8_t kMaxExtraTargets = 3;
+  // extra_targets/extra_target_count: MACs of devices (phones/laptops/...)
+  // already seen talking to this AP - CSI from their traffic is fused in
+  // alongside the AP's own beacons/downlink (updateFusion() already
+  // supports and weighs multiple targets; this was just never populated
+  // with more than the one AP before). Capped at kMaxExtraTargets; extras
+  // beyond that are silently ignored.
+  bool start(const uint8_t target[6], const String& name, uint8_t channel,
+             const uint8_t extra_targets[][6] = nullptr, uint16_t extra_target_count = 0);
   void stop();
   void main(uint32_t now_ms);
   bool active() const { return active_; }

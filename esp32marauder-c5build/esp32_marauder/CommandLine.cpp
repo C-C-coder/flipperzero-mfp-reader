@@ -1153,7 +1153,27 @@ void CommandLine::runCommand(String input) {
           Serial.println(F("Invalid AP index. Run sniffbeacon, stopscan, then list -a."));
         } else {
           const AccessPoint& ap = access_points->get(ap_index);
-          if (!csi_motion_obj.start(ap.bssid, ap.essid, ap.channel))
+          // Fold in any client devices (phones/laptops/...) already seen
+          // talking to this AP as extra CSI sources - their traffic (often
+          // much more frequent than the AP's own beacons, e.g. an
+          // actively-used phone) passes through the same physical space,
+          // so it raises the sample rate/reliability of the same "is
+          // someone moving near this AP" reading rather than tracking a
+          // second, separate thing.
+          uint8_t extra_targets[CsiMotionMonitor::kMaxExtraTargets][6];
+          uint16_t extra_target_count = 0;
+          for (int i = 0; i < ap.stations->size() &&
+                          extra_target_count < CsiMotionMonitor::kMaxExtraTargets;
+               i++) {
+            const int station_index = ap.stations->get(i);
+            if (station_index < 0 || station_index >= stations->size())
+              continue;
+            memcpy(extra_targets[extra_target_count],
+                   stations->get(station_index).mac, 6);
+            extra_target_count++;
+          }
+          if (!csi_motion_obj.start(ap.bssid, ap.essid, ap.channel,
+                                     extra_targets, extra_target_count))
             Serial.println(F("CSI motion start failed"));
         }
       } else if (cmd_args.size() == 2 && cmd_args.get(1) == "recalibrate") {

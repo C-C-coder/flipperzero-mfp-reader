@@ -123,14 +123,17 @@ void CsiMotionMonitor::releaseWiFi() {
 }
 
 bool CsiMotionMonitor::start(const uint8_t target[6], const String& name,
-                             uint8_t channel) {
+                             uint8_t channel, const uint8_t extra_targets[][6],
+                             uint16_t extra_target_count) {
   stop();
   if (!allocateQueue())
     return false;
   memcpy(target_, target, sizeof(target_));
   target_name_ = name;
   channel_ = channel;
-  target_count_ = 1;
+  if (extra_target_count > kMaxExtraTargets)
+    extra_target_count = kMaxExtraTargets;
+  target_count_ = static_cast<uint16_t>(1 + extra_target_count);
   targets_ = static_cast<Target*>(ps_malloc(sizeof(Target) * target_count_));
   if (!targets_)
     targets_ = static_cast<Target*>(malloc(sizeof(Target) * target_count_));
@@ -139,10 +142,13 @@ bool CsiMotionMonitor::start(const uint8_t target[6], const String& name,
     releaseQueue();
     return false;
   }
-  Target* target_state = new (&targets_[0]) Target();
-  memcpy(target_state->bssid, target_, sizeof(target_state->bssid));
-  target_state->accepted = target_state->dropped = 0;
-  target_state->model.reset(millis(), 30000);
+  for (uint16_t i = 0; i < target_count_; ++i) {
+    Target* target_state = new (&targets_[i]) Target();
+    memcpy(target_state->bssid, i == 0 ? target_ : extra_targets[i - 1],
+           sizeof(target_state->bssid));
+    target_state->accepted = target_state->dropped = 0;
+    target_state->model.reset(millis(), 30000);
+  }
   write_index_ = read_index_ = 0;
   accepted_ = dropped_ = 0;
   started_ms_ = millis();
@@ -168,9 +174,9 @@ bool CsiMotionMonitor::start(const uint8_t target[6], const String& name,
                              SCREEN_HEIGHT - STATUS_BAR_WIDTH, TFT_BLACK);
     draw(millis());
   #endif
-  Serial.printf("CSI motion started: AP=\"%s\" BSSID=%02X:%02X:%02X:%02X:%02X:%02X channel=%u; keep the device still for 30 seconds. Stop with stopscan.\n",
+  Serial.printf("CSI motion started: AP=\"%s\" BSSID=%02X:%02X:%02X:%02X:%02X:%02X channel=%u extra_targets=%u; keep the device still for 30 seconds. Stop with stopscan.\n",
       target_name_.c_str(), target_[0], target_[1], target_[2], target_[3],
-      target_[4], target_[5], channel_);
+      target_[4], target_[5], channel_, static_cast<unsigned>(target_count_ - 1));
   return true;
 }
 
