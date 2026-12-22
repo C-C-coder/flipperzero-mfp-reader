@@ -149,6 +149,11 @@ typedef struct {
     uint8_t phase;
 
     char status[24];
+    char fw_version[20]; /* from the ESP32's own "info" response, e.g.
+                          * "v1.10.1" - shown in the title bar so it's
+                          * always visible which Marauder build is
+                          * actually running (several commands/formats in
+                          * this file differ across Marauder versions). */
 
     /* Bewegung (CSI motion) mode: AP picker (phase 0-3), then a single
      * fused sensor reading once csimotion is running (phase 4) */
@@ -342,6 +347,19 @@ static WbsEntry* wbs_find_or_alloc(WifiBugsweepApp* app, const char* id) {
 
 static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
     uint32_t now = furi_get_tick();
+
+    /* Marauder's "info" command prints a "Version: v1.xx.y" line
+     * (lang_var.h, text4_21 = "Version: ") - grab it once, in every mode,
+     * so the running firmware version is always visible on screen. Several
+     * commands/formats this app relies on (CSI motion, "list -b", even
+     * whether "scanap" exists at all) changed between Marauder versions. */
+    if(strncmp(line, "Version: ", 9) == 0) {
+        furi_mutex_acquire(app->mutex, FuriWaitForever);
+        strncpy(app->fw_version, line + 9, sizeof(app->fw_version) - 1);
+        app->fw_version[sizeof(app->fw_version) - 1] = '\0';
+        furi_mutex_release(app->mutex);
+        return;
+    }
 
     if(app->mode == WbsModeMotion) {
         int idx;
@@ -668,6 +686,9 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     uint8_t motion_calib = app->motion_calib;
     uint8_t pick_count = app->pick_count;
     uint8_t pick_cursor = app->pick_cursor;
+    char fw_version[20];
+    strncpy(fw_version, app->fw_version, sizeof(fw_version));
+    fw_version[sizeof(fw_version) - 1] = '\0';
 
     canvas_clear(canvas);
     canvas_set_font(canvas, FontPrimary);
@@ -675,6 +696,11 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     canvas_set_font(canvas, FontSecondary);
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
     canvas_draw_line(canvas, 0, 12, 127, 12);
+    if(fw_version[0] != '\0') {
+        char fw_line[24];
+        snprintf(fw_line, sizeof(fw_line), "Marauder %s", fw_version);
+        canvas_draw_str_aligned(canvas, 126, 20, AlignRight, AlignBottom, fw_line);
+    }
 
     if(mode == WbsModeMotion && phase < WBS_MOTION_PHASE_PICK_WAIT) {
         canvas_draw_str(canvas, 2, 26, "Suche APs...");
@@ -805,6 +831,7 @@ int32_t wifi_bugsweep_app_entry(void* p) {
 
     app->running = true;
     wbs_enter_mode(app, WbsModeWifi);
+    wbs_send_cmd(app, "info");
 
     bool exit_loop = false;
     InputEvent event;
