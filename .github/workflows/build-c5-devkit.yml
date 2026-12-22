@@ -3,6 +3,9 @@ name: Build Marauder for ESP32-C5 DevKit
 on:
   workflow_dispatch: {}
 
+permissions:
+  contents: write
+
 jobs:
   compile_sketch:
     name: build ESP32-C5-DevKitC-1
