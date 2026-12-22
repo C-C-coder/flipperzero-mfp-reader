@@ -1,0 +1,17 @@
+App(
+    appid="wifi_bt_jam_detector",
+    name="WiFi/BT Jam Detector",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="wifi_bt_jam_detector_app_entry",
+    requires=["gui", "notification"],
+    stack_size=2 * 1024,
+    fap_category="GPIO",
+    fap_icon="icons/wifi_bt_jam_detector_10px.png",
+    fap_icon_assets="icons",
+    fap_version=(1, 0),
+    fap_description="Passive WiFi (2.4/5 GHz deauth flood) and Bluetooth (advertisement flood) jamming detector over an attached ESP32 Marauder board",
+    fap_author="Defensor7",
+    sources=[
+        "*.c",
+    ],
+)
