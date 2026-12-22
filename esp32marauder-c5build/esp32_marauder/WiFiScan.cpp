@@ -12975,8 +12975,15 @@ bool WiFiScan::updateBluetoothFoxHuntRssi(const uint8_t mac[6], const String& ad
   if (!this->fox_hunt_target.active || !this->fox_hunt_target.bluetooth)
     return false;
 
-  if (this->updateFoxHuntRssi(mac, rssi))
+  if (this->updateFoxHuntRssi(mac, rssi)) {
+    // Mirrors the WIFI_SCAN_SIG_STREN stream below: a continuous serial
+    // readout for whatever is driving this over the GPIO UART link (the
+    // on-device TFT already shows it via runFoxHunt(), which has no
+    // serial output of its own).
+    if (this->currentScanMode == BT_SCAN_FOX_HUNT)
+      Serial.println(this->fox_hunt_target.name + " RSSI: " + String(this->fox_hunt_target.rssi));
     return true;
+  }
 
   String normalized_address = advertised_address;
   normalized_address.toUpperCase();
@@ -12986,6 +12993,8 @@ bool WiFiScan::updateBluetoothFoxHuntRssi(const uint8_t mac[6], const String& ad
 
   this->fox_hunt_target.rssi = rssi;
   this->fox_hunt_target.last_seen_ms = millis();
+  if (this->currentScanMode == BT_SCAN_FOX_HUNT)
+    Serial.println(this->fox_hunt_target.name + " RSSI: " + String(this->fox_hunt_target.rssi));
   return true;
 }
 

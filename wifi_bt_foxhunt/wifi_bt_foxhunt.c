@@ -27,21 +27,23 @@
  * (Bluetooth) cycle used by WiFi Bug Sweep, and show the whole list so one
  * entry can be picked.
  *
- * Homing a WiFi AP is different: once locked onto one, this switches to
- * Marauder's own native "sigstren" command - a continuous RSSI stream
- * tuned to that one AP's channel/BSSID, updated on every matching frame
- * it overhears (not just its own beacons), rather than repeating the
- * whole-spectrum scan above and reading back a single, possibly-missed
- * beacon snapshot once per cycle. The latter is both slow (several
- * seconds between updates) and, since 5 GHz indoor signals fade sharply
- * with multipath over very short distances, prone to a single noisy
- * sample reading as "no signal" or as farther-but-stronger-than-closer -
- * sigstren's many-samples-per-second stream averages that out and keeps
- * the channel locked continuously instead of hopping through ~50 others.
- * BT and WiFi-client-device homing still use the repeating scan/list
- * cycle (no equivalent always-on stream is wired up for those yet here),
- * so those updates stay noticeably slower/choppier than the Sub-GHz Fox
- * Hunt's continuous feed.
+ * Homing a WiFi AP or a Bluetooth device is different: once locked onto
+ * one, this switches to Marauder's own native "sigstren" command - a
+ * continuous RSSI stream tuned to just that one AP's channel/BSSID or
+ * that one BLE device's address, updated on every matching frame/
+ * advertisement it overhears (not just a WiFi AP's own beacons), rather
+ * than repeating the whole-spectrum/whole-recon scan above and reading
+ * back a single, possibly-missed snapshot once per multi-second cycle.
+ * The latter is both slow and, since 5 GHz indoor WiFi signals in
+ * particular fade sharply with multipath over very short distances, prone
+ * to a single noisy sample reading as "no signal" or as
+ * farther-but-stronger-than-closer - sigstren's many-samples-per-second
+ * stream averages that out and keeps the radio locked continuously
+ * instead of hopping through ~50 WiFi channels or repeating a multi-phase
+ * BLE recon cycle. WiFi-client-device homing still uses the repeating
+ * scan/list cycle (no equivalent always-on stream is wired up for that
+ * yet here), so its updates stay noticeably slower/choppier than the
+ * Sub-GHz Fox Hunt's continuous feed.
  *
  * Flow: pick a target type (Left/Right: WiFi AP <-> WiFi device <-> BT)
  * and let it scan once; Up/Down to move the cursor over found APs/
@@ -50,10 +52,12 @@
  * bar always show); Back returns to the picker (to choose a different
  * target); holding Back exits the app from anywhere.
  *
- * Caveat inherited from WiFi Bug Sweep: "list -b" (BLE) only exposes a
+ * Caveat inherited from WiFi Bug Sweep: "list -b" (BLE) exposes a
  * device's advertised name and RSSI, not its address, so two different
- * unnamed devices collapse into one entry - named devices (most
- * beacons/trackers/headphones) are unaffected.
+ * unnamed devices both show up as "(kein Name)" in the picker list -
+ * distinguishable by their index/RSSI (each still gets its own row and
+ * can be locked onto correctly), just not by a readable name. Named
+ * devices (most beacons/trackers/headphones) are unaffected.
  */
 
 #define FH_UART_BAUD 115200
@@ -103,12 +107,16 @@ typedef enum {
 typedef struct {
     char id[24];
     int16_t rssi;
-    /* Marauder's AP-list index for this specific radio (one per BSSID/
-     * band - a router broadcasting the same SSID on 2.4 and 5 GHz shows up
-     * as two distinct indices with the same name). -1 for Bluetooth
-     * entries, which have no such index and stay keyed by name. */
+    /* Marauder's AP-list (WiFi) or ble_devices-list (Bluetooth/Device)
+     * index for this specific radio/device - for WiFi, one per BSSID/
+     * band (a router broadcasting the same SSID on 2.4 and 5 GHz shows up
+     * as two distinct indices with the same name). Present for all three
+     * target types (the "list -d" and "list -b" formats share the same
+     * "[idx][RSSI:n] ..." layout), but only used for matching in WiFi/BT
+     * - Device mode keys by name (its MAC text) instead, since stations
+     * are only ever identified by MAC, not by this list's index. */
     int32_t idx;
-    uint8_t channel; /* 0 for Bluetooth entries */
+    uint8_t channel; /* WiFi only; 0 for Bluetooth/Device entries */
 } FhPickEntry;
 
 typedef enum {
@@ -142,7 +150,7 @@ typedef struct {
     FhPickEntry pick_entries[FH_PICK_MAX];
 
     char target_id[24];
-    int32_t target_idx; /* WiFi: the specific AP-list index locked onto; -1 for BT */
+    int32_t target_idx; /* WiFi/BT: the specific list index locked onto; unused for Device */
     bool have_rssi; /* at least one reading seen since locking onto target */
     uint32_t target_last_seen_tick;
     float current_rssi; /* EMA-smoothed dBm */
@@ -243,16 +251,24 @@ static bool fh_parse_list_ap_line(
 }
 
 /* "[<idx>][RSSI:<rssi>] <name>" */
-static bool
-    fh_parse_list_ble_line(const char* line, char* name_out, size_t name_out_size, int16_t* rssi_out) {
+static bool fh_parse_list_ble_line(
+    const char* line,
+    char* name_out,
+    size_t name_out_size,
+    int16_t* rssi_out,
+    int32_t* idx_out) {
     if(line[0] != '[') return false;
-    const char* p = strstr(line, "[RSSI:");
+    char* endp = NULL;
+    long idx = strtol(&line[1], &endp, 10);
+    if(endp == &line[1] || *endp != ']' || idx < 0 || idx > 255) return false;
+
+    const char* p = strstr(endp, "[RSSI:");
     if(!p) return false;
     p += strlen("[RSSI:");
-    char* endp = NULL;
     long rssi = strtol(p, &endp, 10);
     if(endp == p || *endp != ']' || rssi > 0 || rssi < -127) return false;
     *rssi_out = (int16_t)rssi;
+    *idx_out = (int32_t)idx;
 
     p = endp + 1;
     while(*p == ' ') p++;
@@ -297,7 +313,8 @@ static void fh_process_line(FhApp* app, const char* line) {
         return;
     }
 
-    if(app->target_type == FhTargetWifi && app->stage == FhStageHoming) {
+    if((app->target_type == FhTargetWifi || app->target_type == FhTargetBt) &&
+       app->stage == FhStageHoming) {
         int16_t rssi;
         if(!fh_parse_sigstren_line(line, &rssi)) return;
         furi_mutex_acquire(app->mutex, FuriWaitForever);
@@ -319,24 +336,28 @@ static void fh_process_line(FhApp* app, const char* line) {
     uint8_t channel = 0;
     bool is_wifi = app->target_type == FhTargetWifi;
     bool ok = is_wifi ? fh_parse_list_ap_line(line, name, sizeof(name), &rssi, &idx, &channel) :
-                         fh_parse_list_ble_line(line, name, sizeof(name), &rssi);
+                         fh_parse_list_ble_line(line, name, sizeof(name), &rssi, &idx);
     if(!ok) return;
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->stage == FhStagePicking) {
-        /* WiFi: key on Marauder's AP-list index, never on name alone. A
+        /* Key on Marauder's own list index, never on name alone - a
          * router broadcasting the same SSID on 2.4 and 5 GHz (or several
          * APs with the same name) prints as several distinct indices with
-         * identical text - merging those into one row by name would hide
-         * all but the last one seen each cycle, and locking onto "the
-         * name" during Homing would then flap between unrelated radios'
-         * RSSI every cycle (which is exactly the wildly-varying-signal/
-         * occasional-"no signal" symptom). Bluetooth devices have no such
-         * index, so they stay keyed by name as before. */
+         * identical text, and two different unnamed Bluetooth devices
+         * both print as "(kein Name)" - merging those into one row by
+         * name would hide all but the last one seen each cycle, and
+         * locking onto "the name" during Homing would then flap between
+         * unrelated radios'/devices' RSSI every cycle (which is exactly
+         * the wildly-varying-signal/occasional-"no signal" symptom WiFi
+         * AP homing had). Device mode has no such index (a station is
+         * only ever identified by its MAC), so it stays keyed by name
+         * (its MAC text) as before - MACs are unique on their own. */
+        bool keyed_by_idx = is_wifi || app->target_type == FhTargetBt;
         bool found = false;
         for(uint8_t i = 0; i < app->pick_count; i++) {
-            bool same = is_wifi ? app->pick_entries[i].idx == idx :
-                                   strcmp(app->pick_entries[i].id, name) == 0;
+            bool same = keyed_by_idx ? app->pick_entries[i].idx == idx :
+                                        strcmp(app->pick_entries[i].id, name) == 0;
             if(same) {
                 app->pick_entries[i].rssi = rssi;
                 app->pick_entries[i].channel = channel;
@@ -353,7 +374,10 @@ static void fh_process_line(FhApp* app, const char* line) {
             e->channel = channel;
             app->pick_count++;
         }
-    } else if(is_wifi ? idx == app->target_idx : strcmp(name, app->target_id) == 0) {
+    } else if(strcmp(name, app->target_id) == 0) {
+        /* Only Device mode (stays on the scan/list cycle) ever reaches
+         * here in Homing - WiFi and BT Homing return earlier above via
+         * the sigstren stream. */
         uint32_t now = furi_get_tick();
         if(!app->have_rssi) {
             app->current_rssi = (float)rssi;
@@ -433,16 +457,18 @@ static void fh_run_cycle(FhApp* app) {
 
     if(picking && picking_done) return;
 
-    if(!picking && type == FhTargetWifi) {
-        /* Homing a WiFi AP: entering Homing already sent "stopscan" (via
-         * fh_restart_scan), which both halts whatever scan mode was
-         * running and resets scan_phase/next_tick to fire immediately -
-         * give Marauder one gap to actually act on it (sigstren is
-         * silently ignored while a scan is still active), then start the
-         * native continuous stream once and go quiet; fh_process_line
-         * feeds every subsequent "<name> RSSI: <n>" line straight into
-         * the display from here on, no further commands needed until
-         * Back leaves Homing (which sends its own "stopscan"). */
+    if(!picking && (type == FhTargetWifi || type == FhTargetBt)) {
+        /* Homing a WiFi AP or a Bluetooth device: entering Homing already
+         * sent "stopscan" (via fh_restart_scan), which both halts
+         * whatever scan mode was running and resets scan_phase/next_tick
+         * to fire immediately - give Marauder one gap to actually act on
+         * it (sigstren is silently ignored while a scan is still active),
+         * then start the native continuous stream once and go quiet;
+         * fh_process_line feeds every subsequent "<name> RSSI: <n>" line
+         * straight into the display from here on, no further commands
+         * needed until Back leaves Homing (which sends its own
+         * "stopscan"). Device mode has no such stream wired up yet, so it
+         * still falls through to the scan/list cycle below. */
         switch(phase) {
         case 0:
             app->scan_phase = 1;
@@ -450,7 +476,8 @@ static void fh_run_cycle(FhApp* app) {
             break;
         case 1: {
             char cmd[32];
-            snprintf(cmd, sizeof(cmd), "sigstren -w %ld", (long)target_idx);
+            snprintf(
+                cmd, sizeof(cmd), "sigstren -%c %ld", type == FhTargetWifi ? 'w' : 'b', (long)target_idx);
             fh_send_cmd(app, cmd);
             app->scan_phase = 2;
             break;
