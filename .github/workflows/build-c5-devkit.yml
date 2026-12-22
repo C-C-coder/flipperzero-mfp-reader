@@ -121,9 +121,6 @@ jobs:
           ref: 1.0.2
           path: CustomAdafruit_MAX1704X
 
-      - name: Install Adafruit_TCA8418
-        run: cp -r esp32marauder-c5build/esp32_marauder/libraries/Adafruit_TCA8418 CustomAdafruit_TCA8418
-
       - name: Configure TFT_eSPI
         run: |
           rm -f CustomTFT_eSPI/User_Setup_Select.h
