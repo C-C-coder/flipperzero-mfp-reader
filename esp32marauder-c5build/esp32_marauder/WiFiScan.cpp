@@ -7132,6 +7132,19 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
   this->changeChannel(this->set_channel);
   this->wifi_initialized = true;
   initTime = millis();
+
+  if (scan_mode == WIFI_SCAN_SIG_STREN) {
+    // setFoxHuntTarget() stamped last_seen_ms right when the "foxhunt"
+    // command was received - before esp_wifi_init()/setWiFiMode() above
+    // even ran. On the C5 that setup alone can eat a meaningful chunk of
+    // (or more than) the 1500ms stale timeout, so the very first
+    // runFoxHunt() tick could already see the target as "stale" and start
+    // channel-hopping away before a single packet had a chance to arrive
+    // on the right channel - never achieving lock at all. Re-stamp it now
+    // that the radio is actually listening, so the full timeout window
+    // starts from here instead of from before setup began.
+    this->fox_hunt_target.last_seen_ms = millis();
+  }
 }
 
 void WiFiScan::RunDeauthScan(uint8_t scan_mode, uint16_t color) {
