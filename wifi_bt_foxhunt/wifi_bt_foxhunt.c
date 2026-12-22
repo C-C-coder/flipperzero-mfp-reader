@@ -87,6 +87,12 @@ typedef enum {
 typedef struct {
     char id[24];
     int16_t rssi;
+    /* Marauder's AP-list index for this specific radio (one per BSSID/
+     * band - a router broadcasting the same SSID on 2.4 and 5 GHz shows up
+     * as two distinct indices with the same name). -1 for Bluetooth
+     * entries, which have no such index and stay keyed by name. */
+    int32_t idx;
+    uint8_t channel; /* 0 for Bluetooth entries */
 } FhPickEntry;
 
 typedef enum {
@@ -120,6 +126,7 @@ typedef struct {
     FhPickEntry pick_entries[FH_PICK_MAX];
 
     char target_id[24];
+    int32_t target_idx; /* WiFi: the specific AP-list index locked onto; -1 for BT */
     bool have_rssi; /* at least one reading seen since locking onto target */
     uint32_t target_last_seen_tick;
     float current_rssi; /* EMA-smoothed dBm */
@@ -193,22 +200,30 @@ static bool fh_parse_name_and_rssi(
 }
 
 /* "[<idx>][CH:<channel>] <essid> <rssi>[ (selected)]" */
-static bool
-    fh_parse_list_ap_line(const char* line, char* name_out, size_t name_out_size, int16_t* rssi_out) {
+static bool fh_parse_list_ap_line(
+    const char* line,
+    char* name_out,
+    size_t name_out_size,
+    int16_t* rssi_out,
+    int32_t* idx_out,
+    uint8_t* channel_out) {
     if(line[0] != '[') return false;
     char* endp = NULL;
     long idx = strtol(&line[1], &endp, 10);
     if(endp == &line[1] || *endp != ']' || idx < 0 || idx > 255) return false;
 
-    const char* p = strstr(endp, "[CH:");
-    if(!p) return false;
-    p = strchr(p, ']');
-    if(!p) return false;
-    p++;
+    const char* ch_start = strstr(endp, "[CH:");
+    if(!ch_start) return false;
+    long channel = strtol(ch_start + 4, &endp, 10);
+    if(endp == ch_start + 4 || *endp != ']' || channel < 0 || channel > 255) return false;
+    const char* p = endp + 1;
     while(*p == ' ') p++;
     if(*p == '\0') return false;
 
-    return fh_parse_name_and_rssi(p, name_out, name_out_size, rssi_out);
+    if(!fh_parse_name_and_rssi(p, name_out, name_out_size, rssi_out)) return false;
+    *idx_out = (int32_t)idx;
+    *channel_out = (uint8_t)channel;
+    return true;
 }
 
 /* "[<idx>][RSSI:<rssi>] <name>" */
@@ -246,17 +261,31 @@ static void fh_process_line(FhApp* app, const char* line) {
 
     char name[24];
     int16_t rssi;
-    bool ok = app->target_type == FhTargetWifi ? fh_parse_list_ap_line(line, name, sizeof(name), &rssi) :
-                                                  fh_parse_list_ble_line(line, name, sizeof(name), &rssi);
+    int32_t idx = -1;
+    uint8_t channel = 0;
+    bool is_wifi = app->target_type == FhTargetWifi;
+    bool ok = is_wifi ? fh_parse_list_ap_line(line, name, sizeof(name), &rssi, &idx, &channel) :
+                         fh_parse_list_ble_line(line, name, sizeof(name), &rssi);
     if(!ok) return;
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->stage == FhStagePicking) {
-        /* already have this name? just refresh its rssi */
+        /* WiFi: key on Marauder's AP-list index, never on name alone. A
+         * router broadcasting the same SSID on 2.4 and 5 GHz (or several
+         * APs with the same name) prints as several distinct indices with
+         * identical text - merging those into one row by name would hide
+         * all but the last one seen each cycle, and locking onto "the
+         * name" during Homing would then flap between unrelated radios'
+         * RSSI every cycle (which is exactly the wildly-varying-signal/
+         * occasional-"no signal" symptom). Bluetooth devices have no such
+         * index, so they stay keyed by name as before. */
         bool found = false;
         for(uint8_t i = 0; i < app->pick_count; i++) {
-            if(strcmp(app->pick_entries[i].id, name) == 0) {
+            bool same = is_wifi ? app->pick_entries[i].idx == idx :
+                                   strcmp(app->pick_entries[i].id, name) == 0;
+            if(same) {
                 app->pick_entries[i].rssi = rssi;
+                app->pick_entries[i].channel = channel;
                 found = true;
                 break;
             }
@@ -266,9 +295,11 @@ static void fh_process_line(FhApp* app, const char* line) {
             strncpy(e->id, name, sizeof(e->id) - 1);
             e->id[sizeof(e->id) - 1] = '\0';
             e->rssi = rssi;
+            e->idx = idx;
+            e->channel = channel;
             app->pick_count++;
         }
-    } else if(strcmp(name, app->target_id) == 0) {
+    } else if(is_wifi ? idx == app->target_idx : strcmp(name, app->target_id) == 0) {
         uint32_t now = furi_get_tick();
         if(!app->have_rssi) {
             app->current_rssi = (float)rssi;
@@ -456,13 +487,28 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
             int row = 0;
             for(uint8_t i = window_start; i < pick_count && row < FH_PICK_VISIBLE; i++, row++) {
                 char line[64];
-                snprintf(
-                    line,
-                    sizeof(line),
-                    "%c%s %ddBm",
-                    i == pick_cursor ? '>' : ' ',
-                    pick_entries[i].id,
-                    pick_entries[i].rssi);
+                /* Show the channel for WiFi entries - the same SSID can
+                 * appear twice (2.4 GHz and 5 GHz radios of one router),
+                 * and this is the only way to tell those rows apart and
+                 * deliberately pick one. */
+                if(target_type == FhTargetWifi) {
+                    snprintf(
+                        line,
+                        sizeof(line),
+                        "%c%s CH%u %ddBm",
+                        i == pick_cursor ? '>' : ' ',
+                        pick_entries[i].id,
+                        pick_entries[i].channel,
+                        pick_entries[i].rssi);
+                } else {
+                    snprintf(
+                        line,
+                        sizeof(line),
+                        "%c%s %ddBm",
+                        i == pick_cursor ? '>' : ' ',
+                        pick_entries[i].id,
+                        pick_entries[i].rssi);
+                }
                 canvas_draw_str(canvas, 2, 31 + row * 9, line);
             }
             canvas_draw_line(canvas, 0, 53, 127, 53);
@@ -644,6 +690,7 @@ int32_t wifi_bt_foxhunt_app_entry(void* p) {
                             app->pick_entries[app->pick_cursor].id,
                             sizeof(app->target_id) - 1);
                         app->target_id[sizeof(app->target_id) - 1] = '\0';
+                        app->target_idx = app->pick_entries[app->pick_cursor].idx;
                         app->stage = FhStageHoming;
                         app->have_rssi = false;
                     }
