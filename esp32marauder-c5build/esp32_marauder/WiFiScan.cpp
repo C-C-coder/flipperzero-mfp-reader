@@ -7927,6 +7927,7 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
         in_list = true;
         Station station = stations->get(i);
         station.last_seen_ms = millis();
+        station.rssi = snifferPacket->rx_ctrl.rssi;
         stations->set(i, station);
         break;
       }
@@ -7954,6 +7955,7 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
       sta.packets = 0;
       sta.ap = static_cast<uint16_t>(ap_index);
       sta.last_seen_ms = millis();
+      sta.rssi = snifferPacket->rx_ctrl.rssi;
       // GCOVR_EXCL_STOP
 
       station_retained = marauder::memoryGuardedAdd(stations, sta);

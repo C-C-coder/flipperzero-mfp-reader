@@ -23,6 +23,9 @@ struct Station {
   uint16_t packets;
   uint16_t ap;
   uint32_t last_seen_ms = 0;
+  int8_t rssi = 0; /* signal strength of the last frame seen from/to this
+                    * station - unlike AccessPoint, this was never tracked
+                    * before (device Fox Hunt needs it) */
 };
 
 struct ProbeReqSsid {

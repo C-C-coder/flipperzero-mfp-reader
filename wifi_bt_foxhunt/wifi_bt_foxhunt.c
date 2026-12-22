@@ -13,28 +13,32 @@
 
 /*
  * WiFi/BT Fox Hunt - an RSSI homing aid (bar + tone + vibration, same idea
- * as the Sub-GHz "Fox Hunt" app) for a single, named WiFi access point or
- * Bluetooth LE device, driven over the GPIO UART by an attached ESP32
- * running Marauder firmware - same link (pins 13/14, 115200 8N1) and the
- * same "list -a"/"list -b" command set as the WiFi Bug Sweep app.
+ * as the Sub-GHz "Fox Hunt" app) for a single, named WiFi access point,
+ * WiFi client device (phone/laptop/...), or Bluetooth LE device, driven
+ * over the GPIO UART by an attached ESP32 running Marauder firmware -
+ * same link (pins 13/14, 115200 8N1) and the same "list -a"/"list -b"/
+ * "list -d" command set as the WiFi Bug Sweep app ("list -d" needs a
+ * firmware new enough to support it; added alongside this app).
  *
  * Unlike the Sub-GHz version, there is no single continuous RSSI stream to
  * read here: Marauder only reports signal strength by (re)scanning and
- * printing its current list of seen APs/BLE devices. So this repeats the
- * same scanall/stopscan/list-a (WiFi) or stopscan/recon-ble/stopscan/list-b
+ * printing its current list of seen APs/devices/BLE devices. So this
+ * repeats the same scanall/stopscan/list-a-or-list-d (WiFi APs or WiFi
+ * client devices - a client device is only ever noticed as a side effect
+ * of that very same AP scan) or stopscan/recon-ble/stopscan/list-b
  * (Bluetooth) cycle used by WiFi Bug Sweep, but instead of showing the
- * whole list, it picks out just the one entry matching a chosen target's
- * name and feeds that entry's RSSI into the homing display. A full cycle
- * takes a few seconds, so updates are noticeably slower/choppier than the
+ * whole list, it picks out just the one entry matching a chosen target
+ * and feeds that entry's RSSI into the homing display. A full cycle takes
+ * a few seconds, so updates are noticeably slower/choppier than the
  * Sub-GHz Fox Hunt's continuous feed - that is an inherent limit of
  * scan-based WiFi/BT signal reporting, not a bug here.
  *
- * Flow: pick a target type (Left/Right: WiFi <-> Bluetooth) and let it
- * scan once; Up/Down to move the cursor over found APs/devices, OK to lock
- * onto one and start homing. In homing, OK toggles the tone/vibration
- * on/off (both always optional - the dB readout and bar always show);
- * Back returns to the picker (to choose a different target); holding Back
- * exits the app from anywhere.
+ * Flow: pick a target type (Left/Right: WiFi AP <-> WiFi device <-> BT)
+ * and let it scan once; Up/Down to move the cursor over found APs/
+ * devices, OK to lock onto one and start homing. In homing, OK toggles
+ * the tone/vibration on/off (both always optional - the dB readout and
+ * bar always show); Back returns to the picker (to choose a different
+ * target); holding Back exits the app from anywhere.
  *
  * Caveat inherited from WiFi Bug Sweep: "list -b" (BLE) only exposes a
  * device's advertised name and RSSI, not its address, so two different
@@ -77,7 +81,9 @@
 typedef enum {
     FhTargetWifi = 0,
     FhTargetBt = 1,
+    FhTargetDevice = 2, /* WiFi client devices (phones/laptops/...), not APs */
 } FhTargetType;
+#define FH_TARGET_TYPE_COUNT 3
 
 typedef enum {
     FhStagePicking = 0,
@@ -380,7 +386,11 @@ static void fh_run_cycle(FhApp* app) {
 
     uint32_t gap_ms = picking ? FH_PICK_IDLE_MS : FH_CYCLE_GAP_MS;
 
-    if(type == FhTargetWifi) {
+    if(type == FhTargetWifi || type == FhTargetDevice) {
+        /* Client devices are discovered as a side effect of the very same
+         * "scanall" AP/STA sniffing WiFi mode already uses - a station is
+         * only ever noticed because it talked to an already-known AP
+         * during that scan. Only the final readout command differs. */
         switch(phase) {
         case 0:
             fh_send_cmd(app, "scanall");
@@ -393,7 +403,7 @@ static void fh_run_cycle(FhApp* app) {
             app->next_tick = now + furi_ms_to_ticks(FH_STOP_GAP_MS);
             break;
         default:
-            fh_send_cmd(app, "list -a");
+            fh_send_cmd(app, type == FhTargetWifi ? "list -a" : "list -d");
             app->scan_phase = 0;
             app->next_tick = now + furi_ms_to_ticks(gap_ms);
             if(picking) app->picking_done = true;
@@ -465,7 +475,12 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
     canvas_draw_str(canvas, 2, 10, "Fox Hunt");
     canvas_set_font(canvas, FontSecondary);
     canvas_draw_str_aligned(
-        canvas, 126, 10, AlignRight, AlignBottom, target_type == FhTargetWifi ? "WiFi" : "BT");
+        canvas,
+        126,
+        10,
+        AlignRight,
+        AlignBottom,
+        target_type == FhTargetWifi ? "WiFi" : (target_type == FhTargetBt ? "BT" : "Geraete"));
     canvas_draw_line(canvas, 0, 12, 127, 12);
     if(fw_version[0] != '\0') {
         char fw_line[40];
@@ -476,11 +491,11 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
     if(stage == FhStagePicking) {
         if(!picking_done) {
             canvas_draw_str(canvas, 2, 31, "Suche...");
-            canvas_draw_str(canvas, 2, 63, "</>: WiFi/Bluetooth");
+            canvas_draw_str(canvas, 2, 63, "</>: WiFi/BT/Geraete");
         } else if(pick_count == 0) {
             canvas_draw_str(canvas, 2, 31, "Nichts gefunden");
             canvas_draw_str(canvas, 2, 45, "OK: nochmal suchen");
-            canvas_draw_str(canvas, 2, 63, "</>: WiFi/Bluetooth");
+            canvas_draw_str(canvas, 2, 63, "</>: WiFi/BT/Geraete");
         } else {
             uint8_t window_start =
                 (pick_cursor >= FH_PICK_VISIBLE) ? pick_cursor - (FH_PICK_VISIBLE - 1) : 0;
@@ -717,7 +732,12 @@ int32_t wifi_bt_foxhunt_app_entry(void* p) {
                     (event.key == InputKeyLeft || event.key == InputKeyRight) &&
                     app->stage == FhStagePicking) {
                     furi_mutex_acquire(app->mutex, FuriWaitForever);
-                    app->target_type = app->target_type == FhTargetWifi ? FhTargetBt : FhTargetWifi;
+                    if(event.key == InputKeyRight) {
+                        app->target_type = (FhTargetType)((app->target_type + 1) % FH_TARGET_TYPE_COUNT);
+                    } else {
+                        app->target_type = (FhTargetType)((app->target_type + FH_TARGET_TYPE_COUNT - 1) %
+                                                            FH_TARGET_TYPE_COUNT);
+                    }
                     furi_mutex_release(app->mutex);
                     fh_enter_picking(app);
                 }

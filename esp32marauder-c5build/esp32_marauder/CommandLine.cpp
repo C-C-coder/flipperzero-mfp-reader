@@ -1864,6 +1864,7 @@ void CommandLine::runCommand(String input) {
     int fl_sw = this->argSearch(&cmd_args, "-f");
     int pn_sw = this->argSearch(&cmd_args, "-x");
     int ms_sw = this->argSearch(&cmd_args, "-m");
+    int dv_sw = this->argSearch(&cmd_args, "-d");
 
     // List APs
     if (ap_sw != -1) {
@@ -1882,6 +1883,18 @@ void CommandLine::runCommand(String input) {
       for (int i = 0; i < ble_devices->size(); i++) {
         BleDevice ble_device = ble_devices->get(i);
         Serial.println("[" + (String)i + "][RSSI:" + (String)ble_device.rssi + "] " + ble_device.name);
+      }
+    }
+    // List WiFi client devices (stations) seen talking to any known AP, flat
+    // (not grouped under their AP like "-c") and with RSSI, so this can be
+    // parsed exactly like the BLE device list above - for Fox Hunt-style
+    // signal-strength homing on a phone/laptop rather than a router.
+    else if (dv_sw != -1) {
+      char dev_mac[] = "00:00:00:00:00:00";
+      for (int i = 0; i < stations->size(); i++) {
+        Station station = stations->get(i);
+        wifi_scan_obj.getMAC(dev_mac, station.mac, 0);
+        Serial.println("[" + (String)i + "][RSSI:" + (String)station.rssi + "] " + dev_mac);
       }
     }
     else if (fl_sw != -1) {
