@@ -20,18 +20,28 @@
  * "list -d" command set as the WiFi Bug Sweep app ("list -d" needs a
  * firmware new enough to support it; added alongside this app).
  *
- * Unlike the Sub-GHz version, there is no single continuous RSSI stream to
- * read here: Marauder only reports signal strength by (re)scanning and
- * printing its current list of seen APs/devices/BLE devices. So this
- * repeats the same scanall/stopscan/list-a-or-list-d (WiFi APs or WiFi
+ * Picking a target (any of the three types) works the same way for all of
+ * them: repeat the scanall/stopscan/list-a-or-list-d (WiFi APs or WiFi
  * client devices - a client device is only ever noticed as a side effect
  * of that very same AP scan) or stopscan/recon-ble/stopscan/list-b
- * (Bluetooth) cycle used by WiFi Bug Sweep, but instead of showing the
- * whole list, it picks out just the one entry matching a chosen target
- * and feeds that entry's RSSI into the homing display. A full cycle takes
- * a few seconds, so updates are noticeably slower/choppier than the
- * Sub-GHz Fox Hunt's continuous feed - that is an inherent limit of
- * scan-based WiFi/BT signal reporting, not a bug here.
+ * (Bluetooth) cycle used by WiFi Bug Sweep, and show the whole list so one
+ * entry can be picked.
+ *
+ * Homing a WiFi AP is different: once locked onto one, this switches to
+ * Marauder's own native "sigstren" command - a continuous RSSI stream
+ * tuned to that one AP's channel/BSSID, updated on every matching frame
+ * it overhears (not just its own beacons), rather than repeating the
+ * whole-spectrum scan above and reading back a single, possibly-missed
+ * beacon snapshot once per cycle. The latter is both slow (several
+ * seconds between updates) and, since 5 GHz indoor signals fade sharply
+ * with multipath over very short distances, prone to a single noisy
+ * sample reading as "no signal" or as farther-but-stronger-than-closer -
+ * sigstren's many-samples-per-second stream averages that out and keeps
+ * the channel locked continuously instead of hopping through ~50 others.
+ * BT and WiFi-client-device homing still use the repeating scan/list
+ * cycle (no equivalent always-on stream is wired up for those yet here),
+ * so those updates stay noticeably slower/choppier than the Sub-GHz Fox
+ * Hunt's continuous feed.
  *
  * Flow: pick a target type (Left/Right: WiFi AP <-> WiFi device <-> BT)
  * and let it scan once; Up/Down to move the cursor over found APs/
@@ -256,11 +266,49 @@ static bool
     return true;
 }
 
+/* "<name, possibly empty> RSSI: <rssi>" - Marauder's native "sigstren"
+ * continuous stream, already filtered server-side to the one locked
+ * target, so unlike the list-a/list-b formats there is no index/name to
+ * match here - any successfully parsed line is a fresh reading. Matches
+ * the LAST " RSSI: " occurrence so a name that happened to contain the
+ * literal substring couldn't throw off parsing (not realistic for a real
+ * SSID, just defensive). */
+static bool
+    fh_parse_sigstren_line(const char* line, int16_t* rssi_out) {
+    static const char marker[] = " RSSI: ";
+    const char* p = strstr(line, marker);
+    if(!p) return false;
+    const char* next;
+    while((next = strstr(p + 1, marker)) != NULL) p = next;
+
+    char* endp = NULL;
+    long rssi = strtol(p + strlen(marker), &endp, 10);
+    if(endp == p + strlen(marker) || *endp != '\0' || rssi > 0 || rssi < -127) return false;
+    *rssi_out = (int16_t)rssi;
+    return true;
+}
+
 static void fh_process_line(FhApp* app, const char* line) {
     if(strncmp(line, "Version: ", 9) == 0) {
         furi_mutex_acquire(app->mutex, FuriWaitForever);
         strncpy(app->fw_version, line + 9, sizeof(app->fw_version) - 1);
         app->fw_version[sizeof(app->fw_version) - 1] = '\0';
+        furi_mutex_release(app->mutex);
+        return;
+    }
+
+    if(app->target_type == FhTargetWifi && app->stage == FhStageHoming) {
+        int16_t rssi;
+        if(!fh_parse_sigstren_line(line, &rssi)) return;
+        furi_mutex_acquire(app->mutex, FuriWaitForever);
+        uint32_t now = furi_get_tick();
+        if(!app->have_rssi) {
+            app->current_rssi = (float)rssi;
+            app->have_rssi = true;
+        } else {
+            app->current_rssi += ((float)rssi - app->current_rssi) * FH_DISPLAY_EMA_K;
+        }
+        app->target_last_seen_tick = now;
         furi_mutex_release(app->mutex);
         return;
     }
@@ -380,9 +428,38 @@ static void fh_run_cycle(FhApp* app) {
     bool picking_done = app->picking_done;
     FhTargetType type = app->target_type;
     uint8_t phase = app->scan_phase;
+    int32_t target_idx = app->target_idx;
     furi_mutex_release(app->mutex);
 
     if(picking && picking_done) return;
+
+    if(!picking && type == FhTargetWifi) {
+        /* Homing a WiFi AP: entering Homing already sent "stopscan" (via
+         * fh_restart_scan), which both halts whatever scan mode was
+         * running and resets scan_phase/next_tick to fire immediately -
+         * give Marauder one gap to actually act on it (sigstren is
+         * silently ignored while a scan is still active), then start the
+         * native continuous stream once and go quiet; fh_process_line
+         * feeds every subsequent "<name> RSSI: <n>" line straight into
+         * the display from here on, no further commands needed until
+         * Back leaves Homing (which sends its own "stopscan"). */
+        switch(phase) {
+        case 0:
+            app->scan_phase = 1;
+            app->next_tick = now + furi_ms_to_ticks(FH_STOP_GAP_MS);
+            break;
+        case 1: {
+            char cmd[32];
+            snprintf(cmd, sizeof(cmd), "sigstren -w %ld", (long)target_idx);
+            fh_send_cmd(app, cmd);
+            app->scan_phase = 2;
+            break;
+        }
+        default:
+            break;
+        }
+        return;
+    }
 
     uint32_t gap_ms = picking ? FH_PICK_IDLE_MS : FH_CYCLE_GAP_MS;
 
