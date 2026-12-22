@@ -427,7 +427,6 @@ int32_t wifi_bt_jam_detector_app_entry(void* p) {
     UNUSED(p);
     JamApp* app = jam_app_alloc();
 
-    app->running = true;
     if(app->serial) jam_enter_mode(app, JamModeWifi);
 
     bool exit_loop = false;
@@ -486,7 +485,6 @@ int32_t wifi_bt_jam_detector_app_entry(void* p) {
         }
     }
 
-    app->running = false;
     jam_app_free(app);
     return 0;
 }
