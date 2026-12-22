@@ -166,6 +166,14 @@ typedef struct {
     uint8_t motion_reliability;
     uint8_t motion_calib;
     bool motion_alarm;
+
+    /* Maintenance: long-press Back sends "update -s" (SD-card firmware
+     * update) to the ESP32 instead of exiting the app - a deliberate
+     * gesture so it can't happen by accident. sd_update_sent latches so
+     * the confirmation banner stays up even though the ESP32 goes dark
+     * mid-flash and stops answering "info". */
+    bool sd_update_sent;
+    uint32_t sd_update_sent_tick;
 } WifiBugsweepApp;
 
 /* ---------- UART plumbing (furi_hal_serial, same HAL every GPIO companion
@@ -689,8 +697,24 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     char fw_version[20];
     strncpy(fw_version, app->fw_version, sizeof(fw_version));
     fw_version[sizeof(fw_version) - 1] = '\0';
+    bool sd_update_sent = app->sd_update_sent;
 
     canvas_clear(canvas);
+
+    if(sd_update_sent) {
+        /* Dedicated full screen once "update -s" has gone out - the ESP32
+         * stops answering "info" mid-flash, so the normal UI below would
+         * just show stale data. Nothing more to do here but wait. */
+        canvas_set_font(canvas, FontPrimary);
+        canvas_draw_str(canvas, 2, 12, "SD-Update gesendet");
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str(canvas, 2, 28, "ESP32 flasht von");
+        canvas_draw_str(canvas, 2, 38, "SD: /update.bin");
+        canvas_draw_str(canvas, 2, 52, "Warten, nicht trennen!");
+        canvas_draw_str(canvas, 2, 63, "Danach: Flipper trennen");
+        furi_mutex_release(app->mutex);
+        return;
+    }
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 2, 10, "WiFi Bug Sweep");
     canvas_set_font(canvas, FontSecondary);
@@ -837,7 +861,18 @@ int32_t wifi_bugsweep_app_entry(void* p) {
     InputEvent event;
     while(!exit_loop) {
         if(furi_message_queue_get(app->input_queue, &event, 100) == FuriStatusOk) {
-            if(event.type == InputTypeShort) {
+            if(event.type == InputTypeLong && event.key == InputKeyBack) {
+                /* Deliberate long-press: trigger the ESP32's own SD-card
+                 * firmware update (Marauder's "update -s" CLI command,
+                 * confirmed present since v1.10.1) instead of exiting.
+                 * Requires an "update.bin" already on the inserted SD
+                 * card - this just tells the chip to go look for it. */
+                wbs_send_cmd(app, "update -s");
+                furi_mutex_acquire(app->mutex, FuriWaitForever);
+                app->sd_update_sent = true;
+                app->sd_update_sent_tick = furi_get_tick();
+                furi_mutex_release(app->mutex);
+            } else if(event.type == InputTypeShort) {
                 if(event.key == InputKeyBack) {
                     exit_loop = true;
                 } else if(
