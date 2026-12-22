@@ -21,50 +21,57 @@
  * firmware. Confirmed against the user's own board: hardware ESP32-C5,
  * Marauder v1.10.1, native 2.4 GHz + 5 GHz dual-band.
  *
- * Three modes, cycled with Left/Right:
+ * Four modes, cycled with Left/Right:
  *
- *  - WiFi:     drives periodic "scanap" / "stopscan" / "list -a" cycles and
- *              watches the serial text for access-point lines. Like the
- *              Sub-GHz Bug Sweep, OK re-learns the current set of access
- *              points as the known baseline; anything NOT in that baseline
- *              that keeps reappearing over several cycles is flagged - i.e.
- *              a WiFi transmitter that showed up after you learned the room
- *              and stuck around (a planted AP/camera), not just "any router".
+ *  - WiFi:       drives periodic "scanall" / "stopscan" / "list -a" cycles.
+ *                Marauder's own "list -a" (CommandLine.cpp, LIST_AP_CMD,
+ *                the "-a" branch) prints one line per known access point as
+ *                "[<index>][CH:<channel>] <essid> <rssi>" (optionally
+ *                followed by " (selected)") - this is parsed directly, keyed
+ *                by ESSID. Like the Sub-GHz Bug Sweep, OK re-learns the
+ *                current set of APs as the known baseline; anything NOT in
+ *                that baseline that keeps reappearing over several cycles is
+ *                flagged - i.e. a WiFi transmitter that showed up after you
+ *                learned the room and stuck around (a planted AP/camera),
+ *                not just "any router".
  *
- *  - Drohne:   drives Marauder's own built-in Remote ID detector
- *              ("remoteid scan" once, then "remoteid list" every couple of
- *              seconds). Any drone broadcasting Remote ID is itself the
- *              alert - no baseline needed. Marauder's own serial format for
- *              "remoteid list" is "<index> <rssi> <id> [<distance>km]" per
- *              line, which is parsed directly.
+ *  - Drohne:     drives Marauder's own built-in Remote ID detector
+ *                ("remoteid scan" once, then "remoteid list" every couple of
+ *                seconds). Any drone broadcasting Remote ID is itself the
+ *                alert - no baseline needed. Marauder's own serial format for
+ *                "remoteid list" is "<index> <rssi> <id> [<distance>km]" per
+ *                line, which is parsed directly.
  *
- *  - Bewegung: drives Marauder's own CSI-based WiFi motion sensor
- *              ("csimotion"). First runs "scanap"/"stopscan" for a few
- *              seconds and shows every AP it saw (BSSID + RSSI) as a
- *              scrollable list - Up/Down moves the cursor, OK picks one and
- *              sends "csimotion start <n>". The list position "n" is not
- *              guessed: Marauder assigns each genuinely-new AP the next
- *              index in its internal list in the exact order its "new AP"
- *              line appears on serial, so the position we display an AP at
- *              in our own list (built from that same serial stream, in the
- *              same order) is the same index the firmware itself uses.
- *              From there the ESP32 does all the work and streams a status
- *              line on its own roughly once a second: "CSI motion |
- *              state=... | motion=... | reliability=... | ... |
- *              calibration=...%% | ..." - this is parsed for the
- *              "state"/"motion"/"reliability"/"calibration" fields (exact
- *              field names and format confirmed against Marauder's own
- *              CsiMotionMonitor.cpp). The first ~30s are always
- *              "CALIBRATING" and the board must be kept still during that
- *              window, same as in the official companion app. OK then
- *              sends "csimotion recalibrate" to reset the baseline (e.g.
- *              after moving the board or furniture).
+ *  - Bewegung:   drives Marauder's own CSI-based WiFi motion sensor
+ *                ("csimotion"). Runs "scanall"/"stopscan"/"list -a" like
+ *                WiFi mode, but shows the parsed APs as a scrollable pick
+ *                list instead (Up/Down to move, OK to pick) - the bracketed
+ *                index "list -a" prints for an AP IS the same "AP index"
+ *                csi_motion_obj.start() wants (both read the same
+ *                access_points list), so "csimotion start <n>" is sent with
+ *                the exact index that was shown, not a guess. From there the
+ *                ESP32 does all the work and streams a status line on its
+ *                own roughly once a second: "CSI motion | state=... |
+ *                motion=... | reliability=... | ... | calibration=...%% |
+ *                ..." - parsed for the "state"/"motion"/"reliability"/
+ *                "calibration" fields (exact field names and format
+ *                confirmed against Marauder's own CsiMotionMonitor.cpp). The
+ *                first ~30s are always "CALIBRATING" and the board must be
+ *                kept still during that window, same as in the official
+ *                companion app. OK then sends "csimotion recalibrate" to
+ *                reset the baseline (e.g. after moving the board/furniture).
  *
- * The WiFi-side exact wording of "list -a" could not be confirmed against
- * the firmware source from here, so that path also falls back to a
- * generic scan for a bare MAC address (xx:xx:xx:xx:xx:xx, used everywhere
- * in Marauder's own output) plus a nearby RSSI-looking number on the same
- * line - that keeps working even if the exact command text differs.
+ *  - Bluetooth:  same idea as WiFi mode but for BLE: "recon ble" / "stopscan"
+ *                / "list -b" cycles. Marauder's "list -b" (the "-b" branch
+ *                of LIST_AP_CMD) prints "[<index>][RSSI:<rssi>] <name>" per
+ *                seen BLE device - parsed directly, keyed by name. Caveat:
+ *                unlike "list -a", "list -b" does not expose a BLE address,
+ *                only the advertised name and RSSI, so two different
+ *                unnamed devices can't be told apart and will collapse into
+ *                one entry; named devices (most beacons/trackers/headphones)
+ *                work fine. Also needs the ESP32 firmware build to have
+ *                Bluetooth compiled in (HAS_BT) - if "recon ble" does
+ *                nothing, that is almost certainly why.
  */
 
 #define WBS_UART_BAUD 115200
@@ -81,24 +88,33 @@
 #define WBS_MOTION_IDLE_MS 60000
 #define WBS_MOTION_PICK_MS 4000
 #define WBS_PICK_MAX 8
-#define WBS_PICK_VISIBLE 4
+#define WBS_PICK_VISIBLE 3
+#define WBS_VISIBLE_ROWS 3
 
-typedef enum { WbsModeWifi = 0, WbsModeDrone = 1, WbsModeMotion = 2 } WbsMode;
-#define WBS_MODE_COUNT 3
+typedef enum {
+    WbsModeWifi = 0,
+    WbsModeDrone = 1,
+    WbsModeMotion = 2,
+    WbsModeBluetooth = 3,
+} WbsMode;
+#define WBS_MODE_COUNT 4
 
 /* Bewegung (CSI motion) sub-phases, kept in app->phase while mode ==
- * WbsModeMotion: 0/1 = scanning for APs, 2 = scan done, waiting for the
- * user to pick one with Up/Down + OK, 3 = csimotion running on the chosen
- * AP. */
-#define WBS_MOTION_PHASE_PICK_WAIT 2
-#define WBS_MOTION_PHASE_RUNNING 3
+ * WbsModeMotion: 0 = scanning, 1 = stopping, 2 = requesting "list -a",
+ * 3 = scan done, waiting for the user to pick one with Up/Down + OK,
+ * 4 = csimotion running on the chosen AP. */
+#define WBS_MOTION_PHASE_PICK_WAIT 3
+#define WBS_MOTION_PHASE_RUNNING 4
 
 typedef struct {
     char id[24];
     char extra[16];
     int16_t rssi;
     uint32_t last_tick;
-    uint32_t hits;
+    uint32_t hits; /* also reused, for Bewegung's picker entries only, to
+                    * hold the real Marauder AP index parsed from
+                    * "list -a" - that's the number "csimotion start"
+                    * needs, so no separate field for it. */
     bool known;
     bool alarm;
     bool used;
@@ -126,9 +142,8 @@ typedef struct {
 
     char status[24];
 
-    /* Bewegung (CSI motion) mode: AP picker (phase 0-2), then a single
-     * fused sensor reading once csimotion is running (phase 3) */
-    bool picking;
+    /* Bewegung (CSI motion) mode: AP picker (phase 0-3), then a single
+     * fused sensor reading once csimotion is running (phase 4) */
     uint8_t pick_count;
     uint8_t pick_cursor;
     WbsEntry pick_entries[WBS_PICK_MAX];
@@ -168,66 +183,6 @@ static void wbs_send_cmd(WifiBugsweepApp* app, const char* cmd) {
 
 /* ---------- line parsing ---------- */
 
-static bool wbs_looks_like_mac(const char* s) {
-    /* xx:xx:xx:xx:xx:xx - exactly 17 chars, hex/colon in the right spots */
-    for(int i = 0; i < 17; i++) {
-        char c = s[i];
-        if((i % 3) == 2) {
-            if(c != ':') return false;
-        } else {
-            if(!isxdigit((unsigned char)c)) return false;
-        }
-    }
-    char after = s[17];
-    return after == '\0' || after == ' ' || after == ',' || after == '\r' || after == '\n' ||
-           after == '\t';
-}
-
-static bool wbs_find_mac(const char* line, char* out, size_t out_size) {
-    size_t len = strlen(line);
-    if(len < 17) return false;
-    for(size_t i = 0; i + 17 <= len; i++) {
-        if(wbs_looks_like_mac(&line[i])) {
-            size_t n = out_size - 1 < 17 ? out_size - 1 : 17;
-            memcpy(out, &line[i], n);
-            out[n] = '\0';
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool wbs_find_rssi(const char* line, int16_t* out) {
-    size_t len = strlen(line);
-    for(size_t i = 0; i < len; i++) {
-        if(line[i] != '-') continue;
-        /* must not be the dash inside a MAC/time stamp: reject if the
-         * previous char is a hex digit or colon */
-        if(i > 0) {
-            char prev = line[i - 1];
-            if(isxdigit((unsigned char)prev) || prev == ':') continue;
-        }
-        size_t j = i + 1;
-        while(j < len && isdigit((unsigned char)line[j])) j++;
-        size_t digits = j - (i + 1);
-        if(digits >= 1 && digits <= 3) {
-            /* token must end at a boundary (space, comma, end, 'd' of dBm) */
-            char after = j < len ? line[j] : '\0';
-            if(after == '\0' || after == ' ' || after == ',' || after == 'd' || after == '\r' ||
-               after == '\n') {
-                char buf[6] = {0};
-                memcpy(buf, &line[i], digits + 1 > 5 ? 5 : digits + 1);
-                int val = atoi(buf);
-                if(val <= -10 && val >= -127) {
-                    *out = (int16_t)val;
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 /* "key=value | ..." field extraction for Marauder's "CSI motion | state=...
  * | motion=... | reliability=... | ... | calibration=...%% | ..." status
  * line (CsiMotionMonitor::printStatus). Values are bounded by the next
@@ -254,6 +209,113 @@ static uint8_t wbs_extract_u8(const char* line, const char* key) {
     return (uint8_t)val;
 }
 
+/* Shared tail-parsing for both "list -a" and similar bracketed-list lines:
+ * 'rest' is everything after the "] " prefix, i.e. "<name...> <rssi>[
+ * (selected)]" - split on spaces, the last token is "(selected)" or the
+ * rssi, the one before a lingering "(selected)" is the rssi, and
+ * everything before that is the name (rejoined, since an ESSID/BLE name
+ * can itself contain spaces). */
+static bool wbs_parse_name_and_rssi(
+    const char* rest,
+    int idx,
+    int* idx_out,
+    char* name_out,
+    size_t name_out_size,
+    int16_t* rssi_out) {
+    char buf[WBS_LINE_MAX];
+    strncpy(buf, rest, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+
+    char* toks[32];
+    int n = 0;
+    char* tok = strtok(buf, " ");
+    while(tok && n < 32) {
+        toks[n++] = tok;
+        tok = strtok(NULL, " ");
+    }
+    if(n == 0) return false;
+    int rssi_idx = n - 1;
+    if(strcmp(toks[rssi_idx], "(selected)") == 0) rssi_idx--;
+    if(rssi_idx < 0) return false;
+    char* endp = NULL;
+    long rssi_val = strtol(toks[rssi_idx], &endp, 10);
+    if(endp == toks[rssi_idx] || *endp != '\0' || rssi_val > 0 || rssi_val < -127) return false;
+
+    name_out[0] = '\0';
+    size_t used = 0;
+    for(int i = 0; i < rssi_idx; i++) {
+        size_t tlen = strlen(toks[i]);
+        if(used + tlen + (i > 0 ? 1 : 0) + 1 > name_out_size) break;
+        if(i > 0) name_out[used++] = ' ';
+        memcpy(&name_out[used], toks[i], tlen);
+        used += tlen;
+    }
+    name_out[used] = '\0';
+    if(name_out[0] == '\0') {
+        strncpy(name_out, "(verstecktes SSID)", name_out_size - 1);
+        name_out[name_out_size - 1] = '\0';
+    }
+
+    *idx_out = idx;
+    *rssi_out = (int16_t)rssi_val;
+    return true;
+}
+
+/* Marauder's "list -a" line: "[<idx>][CH:<channel>] <essid> <rssi>[
+ * (selected)]" (CommandLine.cpp, LIST_AP_CMD, the "-a" branch). The index
+ * in brackets is the AP's real position in Marauder's own access_points
+ * list - the exact number csimotion/other AP-index commands expect. */
+static bool wbs_parse_list_ap_line(
+    const char* line,
+    int* idx_out,
+    char* name_out,
+    size_t name_out_size,
+    int16_t* rssi_out) {
+    if(line[0] != '[') return false;
+    char* endp = NULL;
+    long idx = strtol(&line[1], &endp, 10);
+    if(endp == &line[1] || *endp != ']' || idx < 0 || idx > 255) return false;
+
+    const char* p = strstr(endp, "[CH:");
+    if(!p) return false;
+    p = strchr(p, ']');
+    if(!p) return false;
+    p++;
+    while(*p == ' ') p++;
+    if(*p == '\0') return false;
+
+    return wbs_parse_name_and_rssi(p, idx, idx_out, name_out, name_out_size, rssi_out);
+}
+
+/* Marauder's "list -b" line: "[<idx>][RSSI:<rssi>] <name>" (CommandLine.cpp,
+ * LIST_AP_CMD, the "-b" branch, BLE devices found via "recon ble"). No BLE
+ * address is printed here, only name + RSSI. */
+static bool wbs_parse_list_ble_line(
+    const char* line,
+    char* name_out,
+    size_t name_out_size,
+    int16_t* rssi_out) {
+    if(line[0] != '[') return false;
+    const char* p = strstr(line, "[RSSI:");
+    if(!p) return false;
+    p += strlen("[RSSI:");
+    char* endp = NULL;
+    long rssi = strtol(p, &endp, 10);
+    if(endp == p || *endp != ']' || rssi > 0 || rssi < -127) return false;
+    *rssi_out = (int16_t)rssi;
+
+    p = endp + 1;
+    while(*p == ' ') p++;
+    if(*p == '\0') {
+        strncpy(name_out, "(kein Name)", name_out_size - 1);
+        name_out[name_out_size - 1] = '\0';
+    } else {
+        strncpy(name_out, p, name_out_size - 1);
+        name_out[name_out_size - 1] = '\0';
+    }
+    return true;
+}
+
 static WbsEntry* wbs_find_or_alloc(WifiBugsweepApp* app, const char* id) {
     WbsEntry* oldest = NULL;
     for(int i = 0; i < WBS_MAX_ENTRIES; i++) {
@@ -269,41 +331,24 @@ static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
     uint32_t now = furi_get_tick();
 
     if(app->mode == WbsModeMotion) {
-        if(app->picking) {
-            /* AP picker: same generic MAC+RSSI scan as WiFi mode. Marauder
-             * assigns each genuinely-new AP the next index in
-             * access_points, in the exact order its "new AP" line is
-             * printed - so the order we see these lines in IS the AP
-             * index csimotion later wants, as long as we don't skip or
-             * double-count any. */
-            char mac[20];
-            if(!wbs_find_mac(line, mac, sizeof(mac))) return;
-            int16_t rssi = -100;
-            wbs_find_rssi(line, &rssi);
-
+        int idx;
+        char essid[24];
+        int16_t rssi;
+        if(wbs_parse_list_ap_line(line, &idx, essid, sizeof(essid), &rssi)) {
             furi_mutex_acquire(app->mutex, FuriWaitForever);
             if(app->pick_count < WBS_PICK_MAX) {
-                bool dup = false;
-                for(int i = 0; i < app->pick_count; i++) {
-                    if(strcmp(app->pick_entries[i].id, mac) == 0) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if(!dup) {
-                    WbsEntry* e = &app->pick_entries[app->pick_count];
-                    strncpy(e->id, mac, sizeof(e->id) - 1);
-                    e->id[sizeof(e->id) - 1] = '\0';
-                    e->rssi = rssi;
-                    e->used = true;
-                    app->pick_count++;
-                }
+                WbsEntry* e = &app->pick_entries[app->pick_count];
+                strncpy(e->id, essid, sizeof(e->id) - 1);
+                e->id[sizeof(e->id) - 1] = '\0';
+                e->rssi = rssi;
+                e->hits = (uint32_t)idx;
+                e->used = true;
+                app->pick_count++;
             }
             furi_mutex_release(app->mutex);
             return;
         }
 
-        /* not picking anymore: only react to the CSI motion status line */
         if(!strstr(line, "CSI motion")) return;
         char state[12];
         wbs_extract_field(line, "state=", state, sizeof(state));
@@ -366,18 +411,23 @@ static void wbs_process_line(WifiBugsweepApp* app, const char* line) {
         return;
     }
 
-    /* WiFi mode: generic MAC + nearby RSSI scan, format-tolerant. */
-    char mac[20];
-    if(!wbs_find_mac(line, mac, sizeof(mac))) return;
+    char name[24];
     int16_t rssi = -100;
-    wbs_find_rssi(line, &rssi);
+    bool ok;
+    if(app->mode == WbsModeBluetooth) {
+        ok = wbs_parse_list_ble_line(line, name, sizeof(name), &rssi);
+    } else {
+        int idx;
+        ok = wbs_parse_list_ap_line(line, &idx, name, sizeof(name), &rssi);
+    }
+    if(!ok) return;
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    WbsEntry* e = wbs_find_or_alloc(app, mac);
+    WbsEntry* e = wbs_find_or_alloc(app, name);
     if(e) {
-        bool is_new = !e->used || strcmp(e->id, mac) != 0;
+        bool is_new = !e->used || strcmp(e->id, name) != 0;
         if(is_new) {
-            strncpy(e->id, mac, sizeof(e->id) - 1);
+            strncpy(e->id, name, sizeof(e->id) - 1);
             e->id[sizeof(e->id) - 1] = '\0';
             e->hits = 0;
             e->known = false;
@@ -471,7 +521,6 @@ static void wbs_enter_mode(WifiBugsweepApp* app, WbsMode mode) {
     app->next_tick = furi_get_tick();
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    app->picking = false;
     app->pick_count = 0;
     app->pick_cursor = 0;
     memset(app->pick_entries, 0, sizeof(app->pick_entries));
@@ -482,7 +531,10 @@ static void wbs_enter_mode(WifiBugsweepApp* app, WbsMode mode) {
     app->motion_alarm = false;
     furi_mutex_release(app->mutex);
 
-    const char* label = mode == WbsModeWifi ? "WLAN" : mode == WbsModeDrone ? "Drohne" : "Bewegung";
+    const char* label = mode == WbsModeWifi      ? "WLAN" :
+                         mode == WbsModeDrone     ? "Drohne" :
+                         mode == WbsModeMotion    ? "Bewegung" :
+                                                     "Bluetooth";
     snprintf(app->status, sizeof(app->status), "%s", label);
 }
 
@@ -493,7 +545,7 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
     if(app->mode == WbsModeWifi) {
         switch(app->phase) {
         case 0:
-            wbs_send_cmd(app, "scanap");
+            wbs_send_cmd(app, "scanall");
             app->phase = 1;
             app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
             break;
@@ -517,6 +569,24 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
             wbs_send_cmd(app, "remoteid list");
             app->next_tick = now + furi_ms_to_ticks(WBS_DRONE_LIST_MS);
         }
+    } else if(app->mode == WbsModeBluetooth) {
+        switch(app->phase) {
+        case 0:
+            wbs_send_cmd(app, "recon ble");
+            app->phase = 1;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_SCAN_MS);
+            break;
+        case 1:
+            wbs_send_cmd(app, "stopscan");
+            app->phase = 2;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
+            break;
+        default:
+            wbs_send_cmd(app, "list -b");
+            app->phase = 0;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_CYCLE_GAP_MS);
+            break;
+        }
     } else {
         /* Bewegung: scan for APs, let the user pick one with Up/Down + OK
          * (handled in the input loop, which sends "csimotion start
@@ -525,14 +595,17 @@ static void wbs_run_cycle(WifiBugsweepApp* app) {
          * about once a second on its own for as long as csimotion runs. */
         switch(app->phase) {
         case 0:
-            wbs_send_cmd(app, "scanap");
-            app->picking = true;
+            wbs_send_cmd(app, "scanall");
             app->phase = 1;
             app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_PICK_MS);
             break;
         case 1:
             wbs_send_cmd(app, "stopscan");
-            app->picking = false;
+            app->phase = 2;
+            app->next_tick = now + furi_ms_to_ticks(WBS_WIFI_STOP_GAP_MS);
+            break;
+        case 2:
+            wbs_send_cmd(app, "list -a");
             app->phase = WBS_MOTION_PHASE_PICK_WAIT;
             app->next_tick = now + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
             break;
@@ -553,10 +626,9 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
 
     /* This runs on the GUI service's own (small, shared) stack, not the
      * app's thread - so no full-array stack copies here (that overflowed
-     * it once already: WBS_MAX_ENTRIES=20 + WBS_PICK_MAX=8 WbsEntry
-     * structs on the stack at once is close to 2KB). Hold the mutex for
-     * the whole draw instead and read app->entries/app->pick_entries by
-     * index; only tiny scalars get copied out. */
+     * it once already). Hold the mutex for the whole draw instead and read
+     * app->entries/app->pick_entries by index; only tiny scalars get
+     * copied out. */
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     WbsMode mode = app->mode;
     uint8_t phase = app->phase;
@@ -621,7 +693,7 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     } else {
         int row = 0;
         int shown = 0;
-        for(int i = 0; i < WBS_MAX_ENTRIES && shown < 4; i++) {
+        for(int i = 0; i < WBS_MAX_ENTRIES && shown < WBS_VISIBLE_ROWS; i++) {
             if(!app->entries[i].used) continue;
             char line[64];
             if(mode == WbsModeDrone) {
@@ -653,7 +725,7 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     }
 
     canvas_draw_line(canvas, 0, 53, 127, 53);
-    if(mode == WbsModeWifi) {
+    if(mode == WbsModeWifi || mode == WbsModeBluetooth) {
         canvas_draw_str(canvas, 2, 63, "OK:lernen </>:Modus");
     } else if(mode == WbsModeMotion && phase == WBS_MOTION_PHASE_PICK_WAIT) {
         canvas_draw_str(
@@ -711,18 +783,20 @@ int32_t wifi_bugsweep_app_entry(void* p) {
             if(event.type == InputTypeShort) {
                 if(event.key == InputKeyBack) {
                     exit_loop = true;
-                } else if(event.key == InputKeyOk && app->mode == WbsModeWifi) {
+                } else if(
+                    event.key == InputKeyOk &&
+                    (app->mode == WbsModeWifi || app->mode == WbsModeBluetooth)) {
                     wbs_learn_baseline(app);
                 } else if(
                     event.key == InputKeyOk && app->mode == WbsModeMotion &&
                     app->phase == WBS_MOTION_PHASE_PICK_WAIT) {
                     furi_mutex_acquire(app->mutex, FuriWaitForever);
-                    uint8_t chosen = app->pick_cursor;
+                    uint32_t chosen_idx = app->pick_entries[app->pick_cursor].hits;
                     uint8_t count = app->pick_count;
                     furi_mutex_release(app->mutex);
                     if(count > 0) {
                         char cmd[32];
-                        snprintf(cmd, sizeof(cmd), "csimotion start %u", chosen);
+                        snprintf(cmd, sizeof(cmd), "csimotion start %lu", (unsigned long)chosen_idx);
                         wbs_send_cmd(app, cmd);
                         app->phase = WBS_MOTION_PHASE_RUNNING;
                         app->next_tick = furi_get_tick() + furi_ms_to_ticks(WBS_MOTION_IDLE_MS);
