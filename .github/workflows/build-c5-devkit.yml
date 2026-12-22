@@ -1,4 +1,4 @@
-name: Build Marauder for Marauder v6.1 hardware
+name: Build Marauder for ESP32-C5 DevKit (merged, USB-flashable)
 
 on:
   workflow_dispatch: {}
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   compile_sketch:
-    name: build Marauder-v6.1
+    name: build ESP32-C5-DevKitC-1
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -141,25 +141,13 @@ jobs:
           ref: 1.0.2
           path: CustomAdafruit_MAX1704X
 
-      - name: Configure TFT_eSPI (User_Setup_og_marauder.h, matches Marauder v6.1)
-        run: |
-          setup_file="$GITHUB_WORKSPACE/CustomTFT_eSPI/User_Setup_Select.h"
-          rm -f "$setup_file"
-          cp esp32marauder-c5build/User*.h CustomTFT_eSPI/
-          test -f "$setup_file"
-          sed -i 's|^//#include <User_Setup_og_marauder.h>|#include <User_Setup_og_marauder.h>|' "$setup_file"
-          grep -Fqx '#include <User_Setup_og_marauder.h>' "$setup_file" || {
-            echo "::error::Failed to select User_Setup_og_marauder.h in TFT_eSPI"
-            exit 1
-          }
-
-      - name: Build Marauder for Marauder v6.1 hardware
+      - name: Build Marauder for ESP32-C5 DevKit (merged bin for USB flashing)
         uses: ArminJo/arduino-test-compile@v3.3.0
         with:
           sketch-names: esp32_marauder.ino
           sketch-names-find-start: esp32marauder-c5build/esp32_marauder
-          arduino-board-fqbn: "esp32:esp32:d32:PartitionScheme=min_spiffs"
-          extra-arduino-cli-args: "--warnings none --build-property compiler.cpp.extra_flags='-DMARAUDER_V6_1'"
+          arduino-board-fqbn: "esp32:esp32:esp32c5:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled"
+          extra-arduino-cli-args: "--warnings none --export-binaries --build-property compiler.cpp.extra_flags='-DMARAUDER_C5'"
           arduino-platform: esp32:esp32@3.3.4
           platform-url: https://github.com/espressif/arduino-esp32/releases/download/3.3.4/package_esp32_dev_index.json
 
@@ -167,9 +155,11 @@ jobs:
         run: |
           VERSION=$(grep '#define MARAUDER_VERSION' ./esp32marauder-c5build/esp32_marauder/configs.h | sed -E 's/.*"v([^"]+)"/v\1/' | tr '.' '_')
           DATE=$(date +%Y%m%d)
-          BUILD_DIR=./esp32marauder-c5build/esp32_marauder/build/esp32.esp32.d32
-          INPUT_BIN=$BUILD_DIR/esp32_marauder.ino.bin
-          OUTPUT_BIN=esp32_marauder_${VERSION}_${DATE}_v6_1.bin
+          BUILD_DIR=./esp32marauder-c5build/esp32_marauder/build/esp32.esp32.esp32c5
+          echo "---build dir contents---"
+          ls -la "$BUILD_DIR"
+          INPUT_BIN=$BUILD_DIR/esp32_marauder.ino.merged.bin
+          OUTPUT_BIN=esp32_marauder_${VERSION}_${DATE}_esp32c5devkitc1_merged.bin
           mv "$INPUT_BIN" "$BUILD_DIR/$OUTPUT_BIN"
           mkdir -p releases
           cp "$BUILD_DIR/$OUTPUT_BIN" "releases/update.bin"
@@ -191,6 +181,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Build Marauder ${{ env.artifact_name }} for ESP32-C5 DevKit (MARAUDER_C5) [skip ci]"
+            git commit -m "Build Marauder (merged) ${{ env.artifact_name }} for ESP32-C5 DevKit (MARAUDER_C5), USB-flashable [skip ci]"
             git push origin HEAD:main
           fi
