@@ -9921,6 +9921,11 @@ bool WiFiScan::setBeaconTransmitChannel(uint8_t channel) {
   if (beacon_transmit_channel == channel)
     return true;
 
+  #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_SOC_WIFI_MAC_VERSION_NUM == 3
+    // Same C5 band issue as changeChannel()/CsiMotionMonitor: beacon spam
+    // on a 5 GHz channel needs the radio switched to that band first.
+    esp_wifi_set_band_mode(channel > 14 ? WIFI_BAND_MODE_5G_ONLY : WIFI_BAND_MODE_2G_ONLY);
+  #endif
   const esp_err_t result = esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
   if (result != ESP_OK) {
     static uint32_t next_channel_error_log = 0;
@@ -11250,6 +11255,18 @@ bool WiFiScan::filterActive() {
 void WiFiScan::changeChannel(int chan) {
   if (chan != -1)
     this->set_channel = chan;
+  #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_SOC_WIFI_MAC_VERSION_NUM == 3
+    // Same issue as CsiMotionMonitor: the C5's radio sits on one band at a
+    // time and defaults to 2.4 GHz. This is THE channel-hopping chokepoint
+    // used by scanall/sniffbeacon (dual_band_channels includes 5 GHz
+    // channels 32-177) - without switching band here too, every hop past
+    // channel 14 silently stays on 2.4 GHz, so 5 GHz APs are never seen at
+    // all (explains "WLAN wird kaum/gar nicht gefunden" and unstable RSSI
+    // for a 5 GHz AP in Fox Hunt/Bug Sweep). Ignore the return value, same
+    // reasoning as there: harmless no-op without real 5 GHz hardware, and
+    // esp_wifi_set_channel() right below remains the real gate.
+    esp_wifi_set_band_mode(this->set_channel > 14 ? WIFI_BAND_MODE_5G_ONLY : WIFI_BAND_MODE_2G_ONLY);
+  #endif
   esp_wifi_set_channel(this->set_channel, WIFI_SECOND_CHAN_NONE);
   delay(1);
   #ifdef HAS_SCREEN
