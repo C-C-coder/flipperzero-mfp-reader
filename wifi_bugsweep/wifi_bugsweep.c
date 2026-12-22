@@ -697,7 +697,7 @@ static void wbs_draw_callback(Canvas* canvas, void* context) {
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
     canvas_draw_line(canvas, 0, 12, 127, 12);
     if(fw_version[0] != '\0') {
-        char fw_line[24];
+        char fw_line[40];
         snprintf(fw_line, sizeof(fw_line), "Marauder %s", fw_version);
         canvas_draw_str_aligned(canvas, 126, 20, AlignRight, AlignBottom, fw_line);
     }
