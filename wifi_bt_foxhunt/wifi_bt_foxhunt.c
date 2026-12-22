@@ -28,7 +28,7 @@
  * entry can be picked.
  *
  * Homing a WiFi AP or a Bluetooth device is different: once locked onto
- * one, this switches to Marauder's own native "sigstren" command - a
+ * one, this switches to Marauder's own native "foxhunt" command - a
  * continuous RSSI stream tuned to just that one AP's channel/BSSID or
  * that one BLE device's address, updated on every matching frame/
  * advertisement it overhears (not just a WiFi AP's own beacons), rather
@@ -37,7 +37,7 @@
  * The latter is both slow and, since 5 GHz indoor WiFi signals in
  * particular fade sharply with multipath over very short distances, prone
  * to a single noisy sample reading as "no signal" or as
- * farther-but-stronger-than-closer - sigstren's many-samples-per-second
+ * farther-but-stronger-than-closer - foxhunt's many-samples-per-second
  * stream averages that out and keeps the radio locked continuously
  * instead of hopping through ~50 WiFi channels or repeating a multi-phase
  * BLE recon cycle. WiFi-client-device homing still uses the repeating
@@ -282,7 +282,7 @@ static bool fh_parse_list_ble_line(
     return true;
 }
 
-/* "<name, possibly empty> RSSI: <rssi>" - Marauder's native "sigstren"
+/* "<name, possibly empty> RSSI: <rssi>" - Marauder's native "foxhunt"
  * continuous stream, already filtered server-side to the one locked
  * target, so unlike the list-a/list-b formats there is no index/name to
  * match here - any successfully parsed line is a fresh reading. Matches
@@ -462,7 +462,7 @@ static void fh_run_cycle(FhApp* app) {
          * sent "stopscan" (via fh_restart_scan), which both halts
          * whatever scan mode was running and resets scan_phase/next_tick
          * to fire immediately - give Marauder one gap to actually act on
-         * it (sigstren is silently ignored while a scan is still active),
+         * it (foxhunt is silently ignored while a scan is still active),
          * then start the native continuous stream once and go quiet;
          * fh_process_line feeds every subsequent "<name> RSSI: <n>" line
          * straight into the display from here on, no further commands
@@ -477,7 +477,7 @@ static void fh_run_cycle(FhApp* app) {
         case 1: {
             char cmd[32];
             snprintf(
-                cmd, sizeof(cmd), "sigstren -%c %ld", type == FhTargetWifi ? 'w' : 'b', (long)target_idx);
+                cmd, sizeof(cmd), "foxhunt -%c %ld", type == FhTargetWifi ? 'w' : 'b', (long)target_idx);
             fh_send_cmd(app, cmd);
             app->scan_phase = 2;
             break;
@@ -586,7 +586,11 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
         AlignBottom,
         target_type == FhTargetWifi ? "WiFi" : (target_type == FhTargetBt ? "BT" : "Geraete"));
     canvas_draw_line(canvas, 0, 12, 127, 12);
-    if(fw_version[0] != '\0') {
+    /* Only while picking - in Homing this would sit right on top of the
+     * locked-on target's name line just below it (same vertical band,
+     * one left-aligned and long enough to collide with this one being
+     * right-aligned), which is the overlapping-text glitch seen before. */
+    if(fw_version[0] != '\0' && stage == FhStagePicking) {
         char fw_line[40];
         snprintf(fw_line, sizeof(fw_line), "Marauder %s", fw_version);
         canvas_draw_str_aligned(canvas, 126, 20, AlignRight, AlignBottom, fw_line);
