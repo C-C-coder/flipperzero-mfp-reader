@@ -7563,7 +7563,18 @@ void WiFiScan::RunBluetoothScan(uint8_t scan_mode, uint16_t color) {
       pBLEScan->setDuplicateFilter(false);
     if ((scan_mode != WIFI_SCAN_WAR_DRIVE) &&
         (scan_mode != WIFI_SCAN_DETECT_FOLLOW)) {
-      pBLEScan->start(0, scanCompleteCB, false);
+      // The 3rd argument is NimBLEScan's "restart" flag: true clears the
+      // controller's duplicate-advertisement filter/cache, false leaves
+      // whatever was already active in place. This always passed false,
+      // which was fine for every other mode here but wrong for Fox Hunt
+      // specifically: it always starts right after Picking's BT_SCAN_ALL
+      // scan was stopped, and BT_SCAN_ALL runs WITH duplicate filtering
+      // on. Without restart=true, Fox Hunt's own duplicate-filter-off
+      // settings above never actually reached the controller - it kept
+      // right on filtering out repeat adverts from the very device being
+      // tracked, which is the other half of why its RSSI barely moved
+      // with real distance even after disabling the filter in software.
+      pBLEScan->start(0, scanCompleteCB, scan_mode == BT_SCAN_FOX_HUNT);
     }
     this->ble_initialized = true;
 
