@@ -66,7 +66,6 @@
 #define FH_SCAN_MS 2500
 #define FH_STOP_GAP_MS 300
 #define FH_CYCLE_GAP_MS 1500
-#define FH_PICK_IDLE_MS 60000 /* arbitrary - picking_done gates re-entry anyway */
 
 #define FH_PICK_MAX 8
 #define FH_PICK_VISIBLE 3
@@ -142,7 +141,7 @@ typedef struct {
     FhTargetType target_type;
     FhStage stage;
     uint8_t scan_phase;
-    bool picking_done; /* one-shot pick-list scan has reported back */
+    bool picking_done; /* first pick-list scan cycle has reported back at least once (scanning then keeps repeating in the background to grow/refresh the list) */
     uint32_t next_tick;
 
     uint8_t pick_count;
@@ -449,13 +448,10 @@ static void fh_run_cycle(FhApp* app) {
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     bool picking = app->stage == FhStagePicking;
-    bool picking_done = app->picking_done;
     FhTargetType type = app->target_type;
     uint8_t phase = app->scan_phase;
     int32_t target_idx = app->target_idx;
     furi_mutex_release(app->mutex);
-
-    if(picking && picking_done) return;
 
     if(!picking && (type == FhTargetWifi || type == FhTargetBt)) {
         /* Homing a WiFi AP or a Bluetooth device: entering Homing already
@@ -488,7 +484,17 @@ static void fh_run_cycle(FhApp* app) {
         return;
     }
 
-    uint32_t gap_ms = picking ? FH_PICK_IDLE_MS : FH_CYCLE_GAP_MS;
+    /* Picking now keeps re-scanning in a loop (same gap as Homing) rather
+     * than stopping after one single cycle: WiFi's ~50-channel sweep in
+     * FH_SCAN_MS often doesn't dwell long enough on every channel to
+     * catch a beacon on the first pass (worse for 5 GHz, and for Device
+     * mode, which only sees a station once it has talked to an
+     * already-known AP), so a one-shot scan would frequently come back
+     * empty or thin and need a manual re-trigger. Bluetooth's single
+     * omnidirectional recon window is more reliable on the first try, but
+     * keeps refreshing/growing the list here too rather than freezing it
+     * - harmless, and keeps newly-appeared devices visible. */
+    uint32_t gap_ms = FH_CYCLE_GAP_MS;
 
     if(type == FhTargetWifi || type == FhTargetDevice) {
         /* Client devices are discovered as a side effect of the very same
@@ -597,12 +603,12 @@ static void fh_draw_callback(Canvas* canvas, void* context) {
     }
 
     if(stage == FhStagePicking) {
-        if(!picking_done) {
-            canvas_draw_str(canvas, 2, 31, "Suche...");
-            canvas_draw_str(canvas, 2, 63, "</>: WiFi/BT/Geraete");
-        } else if(pick_count == 0) {
-            canvas_draw_str(canvas, 2, 31, "Nichts gefunden");
-            canvas_draw_str(canvas, 2, 45, "OK: nochmal suchen");
+        if(pick_count == 0) {
+            /* Scanning repeats continuously in the background now (see
+             * fh_run_cycle) rather than stopping after one cycle, so
+             * there is no dead end here needing a manual retry - just
+             * keep saying so until something turns up. */
+            canvas_draw_str(canvas, 2, 31, picking_done ? "Noch nichts gefunden..." : "Suche...");
             canvas_draw_str(canvas, 2, 63, "</>: WiFi/BT/Geraete");
         } else {
             uint8_t window_start =
@@ -821,7 +827,9 @@ int32_t wifi_bt_foxhunt_app_entry(void* p) {
                     if(have_entries) {
                         fh_restart_scan(app);
                     } else if(app->picking_done) {
-                        /* "Nichts gefunden" screen: OK rescans */
+                        /* Nothing found yet: scanning already repeats on
+                         * its own, but let OK force an immediate retry
+                         * instead of waiting out the current gap. */
                         fh_restart_scan(app);
                     }
                 } else if(
