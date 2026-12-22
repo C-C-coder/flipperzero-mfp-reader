@@ -7404,7 +7404,18 @@ void WiFiScan::RunBluetoothScan(uint8_t scan_mode, uint16_t color) {
         (scan_mode == BT_SCAN_SIMPLE) ||
         (scan_mode == BT_SCAN_SIMPLE_TWO) ||
         (scan_mode == BT_SCAN_ANALYZER) ||
-        (scan_mode == BT_SCAN_RAYBAN))
+        (scan_mode == BT_SCAN_RAYBAN) ||
+        (scan_mode == BT_SCAN_FOX_HUNT))
+      // BT_SCAN_FOX_HUNT runs one long-lived scan (never stopped/
+      // restarted like BT_SCAN_ALL's repeating cycle) specifically to
+      // get many RSSI samples per second from the one locked device.
+      // Falling into the controller-level duplicate filter below instead
+      // (as this mode previously did) meant repeat advertisements from
+      // that same already-seen device were mostly dropped before ever
+      // reaching updateBluetoothFoxHuntRssi() - what got through was
+      // whatever occasional sample survived the dedup cache's eviction,
+      // not a true live reading, which is why the displayed RSSI barely
+      // tracked real distance at all.
       NimBLEDevice::setScanDuplicateCacheSize(0);
     else {
       NimBLEDevice::setScanFilterMode(CONFIG_BTDM_SCAN_DUPL_TYPE_DEVICE);
@@ -7547,7 +7558,8 @@ void WiFiScan::RunBluetoothScan(uint8_t scan_mode, uint16_t color) {
         (scan_mode == BT_SCAN_ANALYZER) ||
         (scan_mode == BT_SCAN_FLOCK) ||
         (scan_mode == BT_SCAN_SIMPLE) ||
-        (scan_mode == BT_SCAN_SIMPLE_TWO))
+        (scan_mode == BT_SCAN_SIMPLE_TWO) ||
+        (scan_mode == BT_SCAN_FOX_HUNT))
       pBLEScan->setDuplicateFilter(false);
     if ((scan_mode != WIFI_SCAN_WAR_DRIVE) &&
         (scan_mode != WIFI_SCAN_DETECT_FOLLOW)) {
