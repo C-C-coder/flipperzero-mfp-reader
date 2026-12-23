@@ -64,10 +64,19 @@
 #define JAM_BASELINE_EMA_K 0.05f
 #define JAM_DISPLAY_EMA_K 0.5f
 
+/* A single ~1s sample is far too noisy to use directly as "the" baseline,
+ * especially for Bluetooth: ordinary ambient advertisement rate jumps
+ * around a lot second to second (how many nearby devices happen to be
+ * mid-advertisement), so locking the baseline to whatever the very first
+ * second happened to show caused false alarms before any attack ran.
+ * Instead, average JAM_LEARN_WINDOWS consecutive seconds (no alarm
+ * evaluation during that time) into the initial baseline. */
+#define JAM_LEARN_WINDOWS 8
+
 /* Consecutive over-threshold/under-threshold windows (~1s each) needed to
  * raise/clear an alarm - a few seconds of sustained flooding, not one
  * noisy second. */
-#define JAM_STREAK_ON 3
+#define JAM_STREAK_ON 4
 #define JAM_STREAK_OFF 4
 
 #define JAM_ALARM_PULSE_MS 900
@@ -81,9 +90,10 @@ typedef enum {
 
 typedef struct {
     char label[12];
-    float baseline; /* events/sec, EMA, only drifts while quiet */
+    float baseline; /* events/sec, EMA (once learned), only drifts while quiet */
     float current; /* events/sec, EMA, for display smoothing */
     bool baseline_ready;
+    uint8_t learn_count; /* windows averaged into baseline so far, towards JAM_LEARN_WINDOWS */
     uint8_t alarm_streak;
     bool alarm_active;
     uint32_t window_count; /* events seen in the window currently filling up -
@@ -226,6 +236,7 @@ static void jam_reset_channel(JamChannel* ch, const char* label) {
     ch->baseline = 0.0f;
     ch->current = 0.0f;
     ch->baseline_ready = false;
+    ch->learn_count = 0;
     ch->alarm_streak = 0;
     ch->alarm_active = false;
     ch->window_count = 0;
@@ -281,9 +292,15 @@ static void jam_evaluate_window(JamApp* app) {
         ch->window_count = 0;
 
         if(!ch->baseline_ready) {
-            ch->baseline = rate;
-            ch->current = rate;
-            ch->baseline_ready = true;
+            /* Average several seconds into the baseline before trusting it
+             * at all - a single noisy sample (especially for Bluetooth,
+             * where the ambient rate swings a lot second to second) could
+             * otherwise lock in an unrealistically low baseline and alarm
+             * on perfectly normal background traffic a second later. */
+            ch->learn_count++;
+            ch->baseline += (rate - ch->baseline) / (float)ch->learn_count;
+            ch->current = ch->baseline;
+            if(ch->learn_count >= JAM_LEARN_WINDOWS) ch->baseline_ready = true;
         } else {
             ch->current += (rate - ch->current) * JAM_DISPLAY_EMA_K;
 
@@ -291,9 +308,11 @@ static void jam_evaluate_window(JamApp* app) {
              * (baseline sits near 0), so a small absolute margin is
              * enough. Bluetooth advertisement rate is normally nonzero
              * and varies with how many BLE devices are nearby, so its
-             * margin scales with the learned baseline instead. */
+             * margin scales with the learned baseline instead - with
+             * enough slack to clear the kind of burst the learning phase
+             * above would have already averaged into the baseline. */
             float threshold =
-                (mode == JamModeWifi) ? (ch->baseline + 4.0f) : (ch->baseline * 2.5f + 6.0f);
+                (mode == JamModeWifi) ? (ch->baseline + 4.0f) : (ch->baseline * 3.0f + 10.0f);
             bool over = rate > threshold;
             if(over) {
                 if(ch->alarm_streak < 255) ch->alarm_streak++;
@@ -497,19 +516,17 @@ int32_t wifi_bt_jam_detector_app_entry(void* p) {
                     exit_loop = true;
                 } else if(event.key == InputKeyOk) {
                     furi_mutex_acquire(app->mutex, FuriWaitForever);
-                    JamMode mode = app->mode;
-                    uint8_t count = app->channel_count;
-                    furi_mutex_release(app->mutex);
-                    furi_mutex_acquire(app->mutex, FuriWaitForever);
-                    for(uint8_t i = 0; i < count; i++) {
+                    for(uint8_t i = 0; i < app->channel_count; i++) {
+                        app->channels[i].baseline = 0.0f;
+                        app->channels[i].current = 0.0f;
                         app->channels[i].baseline_ready = false;
+                        app->channels[i].learn_count = 0;
                         app->channels[i].alarm_streak = 0;
                         app->channels[i].alarm_active = false;
                         app->channels[i].window_count = 0;
                     }
                     app->any_alarm = false;
                     furi_mutex_release(app->mutex);
-                    UNUSED(mode);
                 } else if(event.key == InputKeyLeft || event.key == InputKeyRight) {
                     if(app->serial) {
                         JamMode next = (app->mode == JamModeWifi) ? JamModeBt : JamModeWifi;
