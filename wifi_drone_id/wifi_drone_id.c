@@ -1,11 +1,13 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <furi_hal_serial.h>
+#include <furi_hal_rtc.h>
 #include <gui/gui.h>
 #include <gui/view_port.h>
 #include <input/input.h>
 #include <notification/notification.h>
 #include <notification/notification_messages.h>
+#include <storage/storage.h>
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -71,6 +73,17 @@
  * "foxhunt" stream), OK again there toggles tone/vibration on/off. Back
  * returns to the respective list; holding Back exits the app from
  * anywhere.
+ *
+ * Every confirmed Remote ID detection is also logged automatically to
+ * /ext/apps_data/wifi_drone_id/drone_log.csv (timestamp, id, position,
+ * altitude, height, speed, heading, operator/pilot position if sent,
+ * RSSI) - no button press needed, so an overflight is documented even if
+ * nobody is watching the screen at the time. A small "LOG" indicator in
+ * the top-right of the Remote ID screen confirms the SD card/log file is
+ * available. The "Drohne ohne Kennung?" mode is deliberately never
+ * logged - its "D?" flag is only a name-keyword guess (see below), and
+ * writing a guess into the same file as confirmed telemetry would make it
+ * look like a documented fact.
  */
 
 #define DRONE_UART_BAUD 115200
@@ -82,6 +95,24 @@
  * device; a drone not heard from for a few missed windows in a row is
  * shown as "lost" (kept in the list - it may well reappear), not removed. */
 #define DRONE_LOST_MS 6000
+
+/* Auto-log every confirmed Remote ID detection to a CSV file on the SD
+ * card, so an overflight is documented (timestamp, telemetry, operator
+ * position/id if sent) without needing to watch the screen - e.g. as
+ * evidence for an unauthorised-overflight report. Only Remote ID
+ * detections are logged, never the "Drohne ohne Kennung?" heuristic mode -
+ * that mode's "D?" flag is only a name-keyword guess (see the comment
+ * below), and writing it into an evidence log next to real telemetry
+ * would make an unconfirmed guess look like a documented fact. Logged once
+ * when a drone is first seen and then at most every DRONE_LOG_INTERVAL_MS
+ * while it stays visible (not on every single throttled "RID," line - that
+ * would be once a second per drone, far more than needed for a flight
+ * record and harder on the SD card for no benefit). */
+#define DRONE_LOG_FOLDER "/ext/apps_data/wifi_drone_id"
+#define DRONE_LOG_PATH DRONE_LOG_FOLDER "/drone_log.csv"
+#define DRONE_LOG_INTERVAL_MS 5000
+#define DRONE_LOG_HEADER \
+    "Zeit;ID;Lat;Lon;Alt_m;Hoehe_m;Tempo_kmh;Kurs_deg;Pilot_Lat;Pilot_Lon;RSSI_dBm\n"
 
 /* ---------- "Drohne ohne Kennung?" (unregistered-drone heuristic) mode ---------- */
 
@@ -148,6 +179,7 @@ typedef struct {
     float op_lon;
 
     uint32_t last_seen_tick;
+    uint32_t last_logged_tick; /* 0 until first logged */
 } DroneEntry;
 
 typedef struct {
@@ -189,6 +221,10 @@ typedef struct {
     FuriHalSerialHandle* serial;
     FuriStreamBuffer* rx_stream;
     FuriThread* rx_thread;
+
+    Storage* storage;
+    File* log_file;
+    bool log_file_ok; /* only ever touched from the RX worker thread, see drone_log_write() */
 
     char fw_version[20];
 
@@ -378,6 +414,9 @@ static void drone_process_rid_line(DroneApp* app, const char* line_in) {
     bool have_location = (lat != 0.0f) || (lon != 0.0f);
     bool have_operator_location = (op_lat != 0.0f) || (op_lon != 0.0f);
 
+    bool should_log = false;
+    DroneEntry log_snapshot;
+
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     int slot = -1;
     for(uint8_t i = 0; i < app->count; i++) {
@@ -422,8 +461,75 @@ static void drone_process_rid_line(DroneApp* app, const char* line_in) {
             e->op_lon = op_lon;
         }
         e->last_seen_tick = furi_get_tick();
+
+        if(e->last_logged_tick == 0 ||
+           (e->last_seen_tick - e->last_logged_tick) >= furi_ms_to_ticks(DRONE_LOG_INTERVAL_MS)) {
+            e->last_logged_tick = e->last_seen_tick;
+            should_log = true;
+            log_snapshot = *e;
+        }
     }
     furi_mutex_release(app->mutex);
+
+    /* Done outside the mutex - SD-card writes can take a while and must
+     * never block the UI/input thread, which also needs app->mutex. */
+    if(should_log) drone_log_write(app, &log_snapshot);
+}
+
+/* Only ever called from the RX worker thread (see drone_process_rid_line
+ * below), after the app mutex has already been released - no locking
+ * needed here, and SD-card I/O never blocks the UI/input thread. */
+static void drone_log_write(DroneApp* app, const DroneEntry* e) {
+    if(!app->log_file_ok) return;
+
+    FuriHalRtcDateTime dt;
+    furi_hal_rtc_get_datetime(&dt);
+
+    char lat_s[16] = "";
+    char lon_s[16] = "";
+    if(e->have_location) {
+        snprintf(lat_s, sizeof(lat_s), "%.7f", (double)e->lat);
+        snprintf(lon_s, sizeof(lon_s), "%.7f", (double)e->lon);
+    }
+    char alt_s[12] = "";
+    if(e->alt_valid) snprintf(alt_s, sizeof(alt_s), "%.1f", (double)e->alt_m);
+    char height_s[12] = "";
+    if(e->height_valid) snprintf(height_s, sizeof(height_s), "%.1f", (double)e->height_m);
+    char speed_s[12] = "";
+    if(e->speed_valid) snprintf(speed_s, sizeof(speed_s), "%.1f", (double)(e->speed_mps * 3.6f));
+    char dir_s[8] = "";
+    if(e->dir_valid) snprintf(dir_s, sizeof(dir_s), "%u", e->dir_deg);
+    char op_lat_s[16] = "";
+    char op_lon_s[16] = "";
+    if(e->have_operator_location) {
+        snprintf(op_lat_s, sizeof(op_lat_s), "%.7f", (double)e->op_lat);
+        snprintf(op_lon_s, sizeof(op_lon_s), "%.7f", (double)e->op_lon);
+    }
+
+    char line[200];
+    int len = snprintf(
+        line,
+        sizeof(line),
+        "%04u-%02u-%02u %02u:%02u:%02u;%s;%s;%s;%s;%s;%s;%s;%s;%s;%d\n",
+        dt.year,
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.minute,
+        dt.second,
+        e->id,
+        lat_s,
+        lon_s,
+        alt_s,
+        height_s,
+        speed_s,
+        dir_s,
+        op_lat_s,
+        op_lon_s,
+        e->rssi);
+    if(len <= 0) return;
+    size_t write_len = (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1;
+    storage_file_write(app->log_file, line, write_len);
 }
 
 static void drone_process_ap_line(DroneApp* app, const char* line_in, ApStage ap_stage) {
@@ -824,6 +930,11 @@ static void drone_draw_callback(Canvas* canvas, void* context) {
     canvas_set_font(canvas, FontPrimary);
     canvas_draw_str(canvas, 2, 10, mode == DroneModeRemoteId ? "Drone ID Peiler" : "Ohne Kennung?");
     canvas_set_font(canvas, FontSecondary);
+    /* log_file_ok is only ever set once during startup and never changed
+     * afterwards, so reading it here without the mutex is safe. */
+    if(mode == DroneModeRemoteId && app->log_file_ok) {
+        canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, "LOG");
+    }
     canvas_draw_line(canvas, 0, 12, 127, 12);
 
     if(mode == DroneModeRemoteId) {
@@ -858,6 +969,18 @@ static DroneApp* drone_app_alloc(void) {
 
     notification_message(app->notifications, &sequence_display_backlight_enforce_on);
 
+    /* Set up before the RX worker thread starts (it's the only thread that
+     * ever touches log_file/log_file_ok afterwards, see drone_log_write). */
+    app->storage = furi_record_open(RECORD_STORAGE);
+    storage_simply_mkdir(app->storage, DRONE_LOG_FOLDER);
+    app->log_file = storage_file_alloc(app->storage);
+    if(storage_file_open(app->log_file, DRONE_LOG_PATH, FSAM_WRITE, FSOM_OPEN_APPEND)) {
+        app->log_file_ok = true;
+        if(storage_file_size(app->log_file) == 0) {
+            storage_file_write(app->log_file, DRONE_LOG_HEADER, strlen(DRONE_LOG_HEADER));
+        }
+    }
+
     app->rx_stream = furi_stream_buffer_alloc(2048, 1);
     app->rx_thread = furi_thread_alloc_ex("DroneUartRx", 2048, drone_rx_worker, app);
     furi_thread_start(app->rx_thread);
@@ -884,6 +1007,14 @@ static void drone_app_free(DroneApp* app) {
     furi_thread_join(app->rx_thread);
     furi_thread_free(app->rx_thread);
     furi_stream_buffer_free(app->rx_stream);
+
+    /* Only safe now that the RX worker thread (the sole writer) has
+     * stopped for good. */
+    if(app->log_file) {
+        storage_file_close(app->log_file);
+        storage_file_free(app->log_file);
+    }
+    if(app->storage) furi_record_close(RECORD_STORAGE);
 
     notification_message(app->notifications, &sequence_display_backlight_enforce_auto);
 
