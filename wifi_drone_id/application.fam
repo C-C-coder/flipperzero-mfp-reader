@@ -1,0 +1,15 @@
+App(
+    appid="wifi_drone_id",
+    name="Drone ID Peiler",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="wifi_drone_id_app_entry",
+    requires=["gui", "notification"],
+    stack_size=2 * 1024,
+    fap_category="GPIO",
+    fap_icon="icons/wifi_drone_id_10px.png",
+    fap_icon_assets="icons",
+    fap_version=(1, 0),
+    fap_description="Zeigt die von Drohnen per Remote ID (ASTM F3411 / EU 2019/945) gesendete Live-Telemetrie (Position, Hoehe, Tempo, Kurs, Pilotstandort) ueber ein ESP32 Marauder GPIO-Devboard an",
+    fap_author="Defensor7",
+    sources=["*.c"],
+)
