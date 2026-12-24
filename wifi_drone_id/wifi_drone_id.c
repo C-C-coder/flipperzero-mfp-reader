@@ -382,6 +382,62 @@ static bool ap_parse_sigstren_line(const char* line, int16_t* rssi_out) {
  *     <heightValid>,<speedMps>,<speedValid>,<directionDeg>,<directionValid>,
  *     <opLat>,<opLon>,... (auth fields, unused here)" - see WiFiScanRemoteId.h
  *     logRemoteIdRecord() for the exact field order this mirrors. */
+/* Only ever called from the RX worker thread (see drone_process_rid_line
+ * below), after the app mutex has already been released - no locking
+ * needed here, and SD-card I/O never blocks the UI/input thread. */
+static void drone_log_write(DroneApp* app, const DroneEntry* e) {
+    if(!app->log_file_ok) return;
+
+    DateTime dt;
+    furi_hal_rtc_get_datetime(&dt);
+
+    char lat_s[16] = "";
+    char lon_s[16] = "";
+    if(e->have_location) {
+        snprintf(lat_s, sizeof(lat_s), "%.7f", (double)e->lat);
+        snprintf(lon_s, sizeof(lon_s), "%.7f", (double)e->lon);
+    }
+    char alt_s[12] = "";
+    if(e->alt_valid) snprintf(alt_s, sizeof(alt_s), "%.1f", (double)e->alt_m);
+    char height_s[12] = "";
+    if(e->height_valid) snprintf(height_s, sizeof(height_s), "%.1f", (double)e->height_m);
+    char speed_s[12] = "";
+    if(e->speed_valid) snprintf(speed_s, sizeof(speed_s), "%.1f", (double)(e->speed_mps * 3.6f));
+    char dir_s[8] = "";
+    if(e->dir_valid) snprintf(dir_s, sizeof(dir_s), "%u", e->dir_deg);
+    char op_lat_s[16] = "";
+    char op_lon_s[16] = "";
+    if(e->have_operator_location) {
+        snprintf(op_lat_s, sizeof(op_lat_s), "%.7f", (double)e->op_lat);
+        snprintf(op_lon_s, sizeof(op_lon_s), "%.7f", (double)e->op_lon);
+    }
+
+    char line[200];
+    int len = snprintf(
+        line,
+        sizeof(line),
+        "%04u-%02u-%02u %02u:%02u:%02u;%s;%s;%s;%s;%s;%s;%s;%s;%s;%d\n",
+        dt.year,
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.minute,
+        dt.second,
+        e->id,
+        lat_s,
+        lon_s,
+        alt_s,
+        height_s,
+        speed_s,
+        dir_s,
+        op_lat_s,
+        op_lon_s,
+        e->rssi);
+    if(len <= 0) return;
+    size_t write_len = (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1;
+    storage_file_write(app->log_file, line, write_len);
+}
+
 static void drone_process_rid_line(DroneApp* app, const char* line_in) {
     if(strncmp(line_in, "RID,", 4) != 0) return;
 
@@ -474,62 +530,6 @@ static void drone_process_rid_line(DroneApp* app, const char* line_in) {
     /* Done outside the mutex - SD-card writes can take a while and must
      * never block the UI/input thread, which also needs app->mutex. */
     if(should_log) drone_log_write(app, &log_snapshot);
-}
-
-/* Only ever called from the RX worker thread (see drone_process_rid_line
- * below), after the app mutex has already been released - no locking
- * needed here, and SD-card I/O never blocks the UI/input thread. */
-static void drone_log_write(DroneApp* app, const DroneEntry* e) {
-    if(!app->log_file_ok) return;
-
-    FuriHalRtcDateTime dt;
-    furi_hal_rtc_get_datetime(&dt);
-
-    char lat_s[16] = "";
-    char lon_s[16] = "";
-    if(e->have_location) {
-        snprintf(lat_s, sizeof(lat_s), "%.7f", (double)e->lat);
-        snprintf(lon_s, sizeof(lon_s), "%.7f", (double)e->lon);
-    }
-    char alt_s[12] = "";
-    if(e->alt_valid) snprintf(alt_s, sizeof(alt_s), "%.1f", (double)e->alt_m);
-    char height_s[12] = "";
-    if(e->height_valid) snprintf(height_s, sizeof(height_s), "%.1f", (double)e->height_m);
-    char speed_s[12] = "";
-    if(e->speed_valid) snprintf(speed_s, sizeof(speed_s), "%.1f", (double)(e->speed_mps * 3.6f));
-    char dir_s[8] = "";
-    if(e->dir_valid) snprintf(dir_s, sizeof(dir_s), "%u", e->dir_deg);
-    char op_lat_s[16] = "";
-    char op_lon_s[16] = "";
-    if(e->have_operator_location) {
-        snprintf(op_lat_s, sizeof(op_lat_s), "%.7f", (double)e->op_lat);
-        snprintf(op_lon_s, sizeof(op_lon_s), "%.7f", (double)e->op_lon);
-    }
-
-    char line[200];
-    int len = snprintf(
-        line,
-        sizeof(line),
-        "%04u-%02u-%02u %02u:%02u:%02u;%s;%s;%s;%s;%s;%s;%s;%s;%s;%d\n",
-        dt.year,
-        dt.month,
-        dt.day,
-        dt.hour,
-        dt.minute,
-        dt.second,
-        e->id,
-        lat_s,
-        lon_s,
-        alt_s,
-        height_s,
-        speed_s,
-        dir_s,
-        op_lat_s,
-        op_lon_s,
-        e->rssi);
-    if(len <= 0) return;
-    size_t write_len = (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1;
-    storage_file_write(app->log_file, line, write_len);
 }
 
 static void drone_process_ap_line(DroneApp* app, const char* line_in, ApStage ap_stage) {
